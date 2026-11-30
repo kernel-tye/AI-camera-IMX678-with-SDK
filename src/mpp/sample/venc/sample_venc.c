@@ -3311,6 +3311,7 @@ static const char g_web_html[] =
 "        <button class=\"btn gray\" id=\"pv_recbtn\" onclick=\"pvRec()\">⏺ 开始录像</button>"
 "        <button class=\"btn g\" onclick=\"snap()\">📸 拍照存卡</button>"
 "        <button class=\"btn gray\" onclick=\"dl4k()\">⬇ 下载4K原图</button>"
+"        <div class=\"btnrow\" style=\"margin-top:0;flex-wrap:nowrap\"><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:12px\" onclick=\"saveRaw()\">🎞 DNG存卡</button><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:12px\" onclick=\"dlRaw()\">⬇ 12bit DNG</button></div>"
 "        <div class=\"btnrow\" style=\"margin-top:0;flex-wrap:nowrap\"><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:13px\" onclick=\"rl()\">🔄 重载</button><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:13px\" onclick=\"fs()\">⛶ 全屏</button><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:13px\" onclick=\"flip()\">🔃 翻转</button></div>"
 "        <div class=\"btnrow\" style=\"margin-top:0;flex-wrap:nowrap\"><button class=\"btn\" id=\"pq0\" style=\"flex:1;padding:7px 2px;font-size:12px\" onclick=\"setPvQ(0)\">流畅</button><button class=\"btn gray\" id=\"pq1\" style=\"flex:1;padding:7px 2px;font-size:12px\" onclick=\"setPvQ(1)\">高清35M</button><button class=\"btn gray\" id=\"pq2\" style=\"flex:1;padding:7px 2px;font-size:12px\" onclick=\"setPvQ(2)\">4K原画</button></div>"
 "        <div class=\"pvmini\">"
@@ -3392,13 +3393,14 @@ static const char g_web_html[] =
 "        <option value=\"125\">1/8000</option><option value=\"250\">1/4000</option><option value=\"500\">1/2000</option>"
 "        <option value=\"1000\">1/1000</option><option value=\"2000\">1/500</option><option value=\"4000\">1/250</option>"
 "        <option value=\"8000\">1/125</option><option value=\"16667\">1/60</option><option value=\"20000\">1/50</option>"
-"        <option value=\"33333\">1/30</option><option value=\"66667\">1/15</option><option value=\"200000\">1/5</option>"
-"        <option value=\"1000000\">1s</option></select></div>"
+"        <option value=\"33333\">1/30</option><option value=\"66667\">1/15 (降帧)</option><option value=\"200000\">1/5s (星光)</option>"
+"        <option value=\"500000\">1/2s (星光)</option><option value=\"1000000\">1s (星光)</option><option value=\"2000000\">2s (极限星光)</option></select></div>"
 "      <div class=\"row\"><label>增益</label><input type=range min=100 max=3200 step=100 value=100 id=e_gain><span class=val id=e_gainv>1.0x</span></div>"
 "      <div class=\"row\"><label>曝光补偿（自动挡）</label><input type=range min=0 max=255 step=4 value=56 id=e_comp><span class=val id=e_compv>56</span></div>"
 "      <div class=\"fld\"><label>自动挡最长快门（防暗处拖影）</label><select id=\"e_max\">"
 "        <option value=\"0\">不限制</option><option value=\"8000\">1/125</option><option value=\"16667\">1/60</option>"
-"        <option value=\"33333\">1/30</option><option value=\"66667\">1/15</option></select></div>"
+"        <option value=\"33333\">1/30 (30fps)</option><option value=\"66667\">1/15 (15fps)</option>"
+"        <option value=\"200000\">1/5s (星光 5fps)</option><option value=\"500000\">1/2s (星光 2fps)</option><option value=\"1000000\">1s (星光 1fps)</option></select></div>"
 "      <div class=\"btnrow\"><button class=\"btn g\" onclick=\"saveExp()\">应用并保存</button></div>"
 "      <div class=\"msg\" id=\"expmsg\"></div>"
 "    </div>"
@@ -3438,13 +3440,16 @@ static const char g_web_html[] =
 "      <div class=\"btnrow\"><button class=\"btn g\" id=\"fvbtn\" onclick=\"fvToggle()\">开始对焦</button><button class=\"btn gray\" onclick=\"fvReset()\">清零峰值</button></div>"
 "      <small style=\"color:var(--mut)\">拧动镜头，把焦点值/峰值拧到最大即最清晰。取 ISP 画面中心区的高频对比度统计。</small>"
 "    </div>"
-"    <div class=\"card\"><h4>⛰️ 峰值对焦描边 / 过曝斑马纹</h4>"
+"    <div class=\"card\"><h4>⛰️ 监看辅助（峰值 / 斑马 / 假色 / 构图线）</h4>"
 "      <div class=\"sw\"><input type=\"checkbox\" id=\"pk_en\"><label for=\"pk_en\">峰值对焦描边（合焦的边缘描高亮，哪块描得最满就是合焦）</label></div>"
 "      <div class=\"row\"><label>灵敏度</label><input type=range min=5 max=100 step=5 value=40 id=pk_th><span class=val id=pk_thv>40</span></div>"
 "      <div class=\"fld\"><label>描边颜色</label>"
 "        <select id=\"pk_color\"><option value=\"0\">红</option><option value=\"1\">黄</option><option value=\"2\">青</option><option value=\"3\">白</option></select></div>"
 "      <div class=\"sw\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"zb_en\"><label for=\"zb_en\">过曝斑马纹（亮度超门槛的地方打白色斜纹）</label></div>"
 "      <div class=\"row\"><label>过曝门槛</label><input type=range min=180 max=255 step=5 value=235 id=zb_th><span class=val id=zb_thv>235</span></div>"
+"      <div class=\"sw\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"fc_en\"><label for=\"fc_en\">假色曝光（紫死黑 / 蓝暗部 / 绿中灰 / 粉肤色 / 黄高光 / 红过曝）</label></div>"
+"      <div class=\"fld\"><label>构图辅助线（仅预览/屏幕可见，不污染 4K 录像）</label>"
+"        <select id=\"gd_mode\"><option value=\"0\">关</option><option value=\"1\">九宫格三分线</option><option value=\"2\">中心十字 + 90%安全框</option><option value=\"3\">2.35:1 电影画幅遮幅</option><option value=\"4\">九宫格 + 2.35:1 电影遮幅</option></select></div>"
 "      <div class=\"btnrow\"><button class=\"btn g\" onclick=\"savePeak()\">保存并生效</button></div>"
 "      <div class=\"msg\" id=\"pkmsg\"></div>"
 "      <small style=\"color:var(--mut)\">在 NPU 那一路 640×360 的取景帧上算，画到 720p 预览叠加层（和时间戳/检测框同一层）；4K 主码流不画。约 150ms 更新一次，计算耗时见 <code>/peak</code> 的 ms 字段。</small>"
@@ -3464,7 +3469,8 @@ static const char g_web_html[] =
 "    <div class=\"card\"><h4>存储卡</h4>"
 "      <div class=\"stat full\"><div class=\"k\">状态</div><div class=\"n\" id=\"sd_st\" style=\"font-size:16px\">--</div>"
 "        <div class=\"bar\"><i id=\"sd_bar\" style=\"width:0\"></i></div><small id=\"sd_cap\" style=\"color:var(--mut)\"></small></div>"
-"      <div class=\"btnrow\" style=\"margin-top:12px\"><button class=\"btn g\" onclick=\"sdShot()\">📸 拍 4K 照片存卡</button>"
+"      <div class=\"btnrow\" style=\"margin-top:12px\"><button class=\"btn g\" onclick=\"sdShot()\">📸 拍 4K JPG</button>"
+"        <button class=\"btn\" onclick=\"sdRaw()\">🎞 拍 12-bit DNG</button>"
 "        <button class=\"btn gray\" id=\"sd_fmtbtn\" onclick=\"sdFmt()\">格式化存储卡</button></div>"
 "      <div class=\"msg\" id=\"sdmsg\"></div>"
 "    </div>"
@@ -3477,6 +3483,19 @@ static const char g_web_html[] =
 "      <div class=\"sw\"><input type=\"checkbox\" id=\"rec_auto\" onchange=\"sdSet()\"><label for=\"rec_auto\">开机或插卡后自动开始录像</label></div>"
 "      <div class=\"msg\" id=\"recmsg\"></div>"
 "      <small style=\"color:var(--mut)\">录像采用分段 fMP4，每 2 秒自动落盘；即使突然断电也最多损失最后约 2 秒，之前画面直接可播。</small>"
+"    </div>"
+"    <div class=\"card\"><h4>⏱️ 延时摄影（Timelapse / CinemaDNG）</h4>"
+"      <div class=\"stat full\"><div class=\"k\">延时状态</div><div class=\"n\" id=\"tl_st\" style=\"font-size:16px\">未运行</div></div>"
+"      <div class=\"fld\" style=\"margin-top:10px\"><label>拍摄间隔</label><select id=\"tl_iv\">"
+"        <option value=\"2\">2 秒（CinemaDNG 0.5fps）</option><option value=\"5\" selected>5 秒</option>"
+"        <option value=\"10\">10 秒</option><option value=\"30\">30 秒</option><option value=\"60\">60 秒</option></select></div>"
+"      <div class=\"fld\"><label>保存格式</label><select id=\"tl_fmt\">"
+"        <option value=\"0\">4K JPG（含 EXIF/GPS，约 3–5MB/张）</option>"
+"        <option value=\"1\">12-bit 无损 DNG（CinemaDNG 序列，16MB/张）</option>"
+"        <option value=\"2\">4K JPG + 12-bit DNG 双存</option></select></div>"
+"      <div class=\"fld\"><label>最大张数（0 = 不限制，卡满自动停）</label><input type=\"number\" id=\"tl_lim\" min=\"0\" max=\"9999\" value=\"0\"></div>"
+"      <div class=\"btnrow\"><button class=\"btn g\" id=\"tl_btn\" onclick=\"tlToggle()\">▶ 开始延时摄影</button></div>"
+"      <div class=\"msg\" id=\"tlmsg\"></div>"
 "    </div>"
 "    <div class=\"card\"><h4>卡上的文件 <span id=\"sd_cnt\" style=\"color:var(--mut);font-size:12px\"></span></h4>"
 "      <table class=\"regt\"><thead><tr><th>文件</th><th>大小</th><th>时间</th><th>操作</th></tr></thead>"
@@ -3641,14 +3660,14 @@ static const char g_web_html[] =
 "  fetch('/gettime').then(function(r){return r.json()}).then(function(j){if(j.epoch<1600000000)fetch('/settime?epoch='+Math.floor(Date.now()/1000))})['catch'](function(){});"
 "  setInterval(function(){if($('sys').classList.contains('on'))pollInfo();else beat();if($('gpio').classList.contains('on'))pollGpio();},3000);"
 "  setInterval(function(){if($('pv').classList.contains('on'))beat();if($('time').classList.contains('on'))pollTime();if($('ai').classList.contains('on'))pollNpu();"
-"    if($('img').classList.contains('on'))pollExp();if($('sd').classList.contains('on'))sdLoad()},1000);"
+"    if($('img').classList.contains('on'))pollExp();if($('sd').classList.contains('on')){sdLoad();tlLoad();}},1000);"
 "}"
 "/* tabs */"
 "document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){"
 "  document.querySelectorAll('#nav button').forEach(function(x){x.classList.remove('on')});b.classList.add('on');"
 "  document.querySelectorAll('.tab').forEach(function(x){x.classList.remove('on')});$(b.dataset.t).classList.add('on');"
 "  document.querySelector('main').classList.toggle('wide',b.dataset.t=='pv'||b.dataset.t=='ai'||b.dataset.t=='img');"
-"  if(b.dataset.t=='sd'){sdLoad();sdList();}"
+"  if(b.dataset.t=='sd'){sdLoad();sdList();tlLoad();}"
 "  if(b.dataset.t=='sys'){pollInfo();loadNet();}if(b.dataset.t=='time')pollTime();if(b.dataset.t=='rtsp')loadRtsp();if(b.dataset.t=='reg')pollReg();if(b.dataset.t=='gpio')pollGpio();if(b.dataset.t=='scr')loadScr();"
 "  if(b.dataset.t=='img'){$('v2').src='/stream?'+Date.now();loadOsd();loadExp();pollExp();loadPeak();loadWb();loadZoom();}else{if($('v2'))$('v2').removeAttribute('src');fvStop();}"
 "  if(b.dataset.t=='ai'){$('v3').src='/stream?'+Date.now();loadNpu();loadModels();pollNpu();}else{if($('v3'))$('v3').removeAttribute('src');}"
@@ -3658,6 +3677,8 @@ static const char g_web_html[] =
 "function pvRec(){fetch('/sdrec?on='+(pvRecOn?0:1)).then(function(r){return r.text()}).then(function(t){msg('pvmsg',t);setTimeout(beat,300)})}"
 "function fmtmmss(s){s=Math.max(0,Math.floor(s||0));return pad(Math.floor(s/60))+':'+pad(s%60)}"
 "function snap(){fetch('/save').then(function(r){return r.text()}).then(function(t){msg('pvmsg',t)})}"
+"function saveRaw(){msg('pvmsg','正在抓拍 12-bit DNG…');fetch('/saveraw').then(function(r){return r.text()}).then(function(t){msg('pvmsg',t)})}"
+"function dlRaw(){msg('pvmsg','正在生成 12-bit DNG (约 16MB)…');var a=document.createElement('a');a.href='/downraw?'+Date.now();a.download='imx678_raw12.dng';document.body.appendChild(a);a.click();a.remove()}"
 "var pvQ=0;"
 "function pvUrl(m){return m==2?('/stream4k?'+Date.now()):(m==1?('/stream?fast=1&'+Date.now()):('/stream?'+Date.now()))}"
 "function setPvQ(m){pvQ=m;for(var i=0;i<3;i++){var b=$('pq'+i);if(b)b.className=(i==m?'btn':'btn gray');}"
@@ -3720,6 +3741,18 @@ static const char g_web_html[] =
 "function sdDel(n){if(sdDelArm!=n){sdDelArm=n;sdList();setTimeout(function(){if(sdDelArm==n){sdDelArm='';sdList()}},4000);return}"
 "  sdDelArm='';fetch('/sddel?f='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){msg('sdmsg',n+'：'+t);sdList();sdLoad()})}"
 "function sdShot(){msg('sdmsg','正在保存…');fetch('/sdshot').then(function(r){return r.text()}).then(function(t){msg('sdmsg',t);sdList();sdLoad()})}"
+"function sdRaw(){msg('sdmsg','正在抓拍 12-bit DNG…');fetch('/saveraw').then(function(r){return r.text()}).then(function(t){msg('sdmsg',t);sdList();sdLoad()})}"
+"var tlOn=0;"
+"function tlLoad(){fetch('/tl').then(function(r){return r.json()}).then(function(j){tlOn=j.on?1:0;"
+"  if(j.on){$('tl_st').innerHTML='<b style=\"color:#36d1b0\">● 拍摄中</b> 已拍 '+j.cnt+(j.limit?'/'+j.limit:'')+' 张 · 下张 '+j.next+'s'+(j.last?' · '+j.last:'');"
+"    $('tl_btn').innerText='■ 停止延时摄影';$('tl_btn').className='btn gray';}"
+"  else{$('tl_st').innerText=j.last?('已停止（累计 '+j.cnt+' 张 · '+j.last+'）'):'未运行';$('tl_btn').innerText='▶ 开始延时摄影';$('tl_btn').className='btn g';}"
+"  if(document.activeElement!=$('tl_iv'))$('tl_iv').value=String(j.iv);"
+"  if(document.activeElement!=$('tl_fmt'))$('tl_fmt').value=String(j.fmt);"
+"  if(document.activeElement!=$('tl_lim'))$('tl_lim').value=String(j.limit);"
+"})['catch'](function(){})}"
+"function tlToggle(){var on=tlOn?0:1;var u='/settl?on='+on+'&iv='+$('tl_iv').value+'&fmt='+$('tl_fmt').value+'&limit='+($('tl_lim').value||0);"
+"  fetch(u).then(function(r){return r.text()}).then(function(t){msg('tlmsg',t);tlLoad();sdList()})}"
 "function sdFmt(){if(!sdFmtArm){sdFmtArm=1;$('sd_fmtbtn').innerText='卡上所有文件都会删除，再点一次确认';"
 "    setTimeout(function(){sdFmtArm=0;$('sd_fmtbtn').innerText='格式化存储卡'},5000);return}"
 "  sdFmtArm=0;$('sd_fmtbtn').innerText='格式化存储卡';msg('sdmsg','正在格式化，约 10 秒…');"
@@ -3814,10 +3847,11 @@ static const char g_web_html[] =
 "function loadPeak(){fetch('/peak').then(function(r){return r.json()}).then(function(j){"
 "  $('pk_en').checked=!!j.peak;$('zb_en').checked=!!j.zebra;"
 "  $('pk_th').value=j.th;$('pk_thv').innerText=j.th;$('pk_color').value=j.color;"
-"  $('zb_th').value=j.zth;$('zb_thv').innerText=j.zth})['catch'](function(){})}"
+"  $('zb_th').value=j.zth;$('zb_thv').innerText=j.zth;"
+"  if($('fc_en'))$('fc_en').checked=!!j.fcolor;if($('gd_mode'))$('gd_mode').value=String(j.guide||0)})['catch'](function(){})}"
 "$('pk_th').oninput=function(){$('pk_thv').innerText=$('pk_th').value};"
 "$('zb_th').oninput=function(){$('zb_thv').innerText=$('zb_th').value};"
-"function savePeak(){var u='/setpeak?peak='+($('pk_en').checked?1:0)+'&th='+$('pk_th').value+'&color='+$('pk_color').value+'&zebra='+($('zb_en').checked?1:0)+'&zth='+$('zb_th').value;"
+"function savePeak(){var u='/setpeak?peak='+($('pk_en').checked?1:0)+'&th='+$('pk_th').value+'&color='+$('pk_color').value+'&zebra='+($('zb_en').checked?1:0)+'&zth='+$('zb_th').value+'&fcolor='+($('fc_en').checked?1:0)+'&guide='+$('gd_mode').value;"
 "  msg('pkmsg','正在应用…');fetch(u).then(function(r){return r.text()}).then(function(t){msg('pkmsg',t);loadPeak()})['catch'](function(){msg('pkmsg','失败')})}"
 "function saveOsd(){fetch('/setosd?en='+($('osd_en').checked?1:0)+'&evf='+($('osd_evf').checked?1:0)+'&focus='+($('osd_focus').checked?1:0)+'&spot='+($('focus_spot').checked?1:0)+'&follow='+($('focus_follow').checked?1:0)).then(function(r){return r.text()}).then(function(t){msg('osdmsg',t)})['catch'](function(){msg('osdmsg','失败')})}"
 "/* exposure + histogram */"
@@ -4032,7 +4066,9 @@ static int  g_peak_th = 40;        /* 灵敏度 0..100, 越大越只描最锐的
 static int  g_peak_color = 0;      /* 0=红 1=黄 2=青 3=白 */
 static int  g_zebra_en = 0;        /* 过曝斑马纹 */
 static int  g_zebra_th = 235;      /* 亮度门槛 0..255, 超过就打斜纹 */
-static int  g_vis_ms = 0;          /* 最近一次描边/斑马纹计算耗时 ms (性能观察) */
+static int  g_fcolor_en = 0;       /* 假色曝光 (False Color) */
+static int  g_guide_mode = 0;      /* 构图辅助线: 0=关 1=九宫格 2=中心十字+安全框 3=2.35:1 4=九宫格+2.35:1 */
+static int  g_vis_ms = 0;          /* 最近一次描边/斑马纹/假色计算耗时 ms (性能观察) */
 static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 #define CAM_CFG_PATHS_N 3
 static const char *g_cfg_paths[CAM_CFG_PATHS_N] = { "/tmp/param/cam.conf", "/root/cam.conf", "/tmp/cam.conf" };
@@ -4072,7 +4108,7 @@ static void cam_cfg_save(void)
                "wb_manual=%d\nwb_temp=%d\nwb_shift=%d\nwb_rgain=%d\nwb_bgain=%d\nevf_en=%d\n"
                "rec_sid=%d\nrec_seg=%d\nrec_loop=%d\nrec_auto=%d\n"
                "scr_type=%d\nscr_rst=%d\nscr_bl=%d\nscr_rot=%d\nscr_init=%d\nimg_flip=%d\nvenc_rc=%d\nvenc_mbps=%d\n"
-               "osd_gps=%d\ngps_time=%d\ntz=%s\n",
+               "osd_gps=%d\ngps_time=%d\ntz=%s\nfcolor_en=%d\nguide_mode=%d\n",
         g_cam_user, g_cam_pass, g_rtsp_auth_en, g_net_ip, g_net_mask, g_net_gw,
         g_isp_luma, g_isp_contr, g_isp_satu, g_isp_hue,
         g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_osd_en, g_osd_focus_en, g_focus_spot,
@@ -4082,7 +4118,7 @@ static void cam_cfg_save(void)
         g_wb_manual, g_wb_temp, g_wb_shift, g_wb_rgain, g_wb_bgain, g_evf_en,
         g_rec_sid, g_rec_seg, g_rec_loop, g_rec_auto,
         g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_img_flip, g_venc_rc, g_venc_mbps,
-        g_osd_gps_en, g_gps_time_en, g_cam_tz);
+        g_osd_gps_en, g_gps_time_en, g_cam_tz, g_fcolor_en, g_guide_mode);
         /* 注意: g_zoom* 是**故意不存**的 —— 放大对焦是临时取景动作, 见其定义处的说明 */
     pthread_mutex_unlock(&g_cfg_lock);
     fclose(f);
@@ -4140,6 +4176,8 @@ static void cam_cfg_load(void)
         else if (!strncmp(line, "peak_color=", 11)) { g_peak_color = atoi(line + 11) & 3; }
         else if (!strncmp(line, "zebra_en=", 9)) { g_zebra_en = atoi(line + 9) ? 1 : 0; }
         else if (!strncmp(line, "zebra_th=", 9)) { g_zebra_th = atoi(line + 9); if (g_zebra_th < 100) { g_zebra_th = 100; } if (g_zebra_th > 255) { g_zebra_th = 255; } }
+        else if (!strncmp(line, "fcolor_en=", 10)) { g_fcolor_en = atoi(line + 10) ? 1 : 0; }
+        else if (!strncmp(line, "guide_mode=", 11)) { g_guide_mode = atoi(line + 11); if (g_guide_mode < 0 || g_guide_mode > 4) { g_guide_mode = 0; } }
         /* 白平衡也是三挡(自动/色温/手动增益), 同样别按布尔存 */
         else if (!strncmp(line, "wb_manual=", 10)) {
             g_wb_manual = atoi(line + 10);
@@ -4666,14 +4704,38 @@ static void cam_af_enable(void)
 static int cam_exp_apply(void)
 {
     ot_isp_exposure_attr ea;
+    ot_isp_pub_attr pub;
+    td_float want_fps = 30.0f;
+    int slow_us = 0;
+    /* 星光慢快门: 快门 > 1/30s 时需同步降低 ISP/传感器帧率(拉长 IMX678 VMAX), 否则被 33.3ms 钳住 */
+    if (g_exp_manual && g_exp_us > 33333) { slow_us = g_exp_us; }
+    else if (!g_exp_manual && g_exp_maxus > 33333) { slow_us = g_exp_maxus; }
+    if (slow_us > 33333) {
+        want_fps = 1000000.0f / (td_float)slow_us;
+        if (want_fps < 0.5f) { want_fps = 0.5f; }
+        if (want_fps > 30.0f) { want_fps = 30.0f; }
+    }
+    if (ot_mpi_isp_get_pub_attr(0, &pub) == TD_SUCCESS) {
+        td_float diff = pub.frame_rate - want_fps;
+        if (diff < 0.0f) { diff = -diff; }
+        if (diff > 0.05f) {
+            pub.frame_rate = want_fps;
+            if (ot_mpi_isp_set_pub_attr(0, &pub) == TD_SUCCESS) {
+                printf("[exp] sensor fps -> %.2f (slow_us=%d)\n", want_fps, slow_us);
+                usleep(80000); /* 等 1~2 帧让 ISP 回调 cmos_fps_set 更新 max_int_time */
+            }
+        }
+    }
     if (ot_mpi_isp_get_exposure_attr(0, &ea) != TD_SUCCESS) { return -1; }
+    ea.auto_attr.ae_mode = (slow_us > 33333) ? OT_ISP_AE_MODE_SLOW_SHUTTER : OT_ISP_AE_MODE_FIX_FRAME_RATE;
     if (g_exp_manual) {
         /* S 挡只锁快门, 增益仍由 AE 补(所以画面亮度不变, ISO 会飙);
          * M 挡把模拟/数字增益全锁死, 定多少就是多少 —— 拍照要的是这个 */
         int full = (g_exp_manual >= 2);
         ea.op_type = OT_OP_MODE_MANUAL;
+        ea.auto_attr.exp_time_range.max = (g_exp_us > 33333) ? (td_u32)g_exp_us : 33333u;
         ea.manual_attr.exp_time_op_type = OT_OP_MODE_MANUAL;
-        ea.manual_attr.a_gain_op_type   = OT_OP_MODE_MANUAL;
+        ea.manual_attr.a_gain_op_type   = full ? OT_OP_MODE_MANUAL : OT_OP_MODE_AUTO;
         ea.manual_attr.d_gain_op_type    = full ? OT_OP_MODE_MANUAL : OT_OP_MODE_AUTO;
         ea.manual_attr.ispd_gain_op_type = full ? OT_OP_MODE_MANUAL : OT_OP_MODE_AUTO;
         ea.manual_attr.exp_time = (td_u32)((g_exp_us > 0) ? g_exp_us : 1);
@@ -4686,7 +4748,7 @@ static int cam_exp_apply(void)
     } else {
         ea.op_type = OT_OP_MODE_AUTO;
         ea.auto_attr.compensation = (td_u8)((g_exp_comp < 0) ? 0 : ((g_exp_comp > 255) ? 255 : g_exp_comp));
-        if (g_exp_maxus > 0) { ea.auto_attr.exp_time_range.max = (td_u32)g_exp_maxus; }
+        ea.auto_attr.exp_time_range.max = (g_exp_maxus > 0) ? (td_u32)g_exp_maxus : 33333u;
     }
     if (ot_mpi_isp_set_exposure_attr(0, &ea) != TD_SUCCESS) { return -1; }
     return 0;
@@ -5232,7 +5294,7 @@ static void *cam_osd_thread(void *arg)
         int ticks;
         cam_osd_update();
         /* 对焦时看峰值、开检测时框要跟手 -> 5Hz; 平时 1Hz 够刷秒, 按 200ms 切片以便退出及时响应 */
-        if (g_osd_focus_en || g_peak_en || g_zebra_en ||
+        if (g_osd_focus_en || g_peak_en || g_zebra_en || g_fcolor_en ||
             (g_npu_en && g_npu_draw && g_npu_ready)) {
             usleep(200000);
         } else {
@@ -5859,7 +5921,7 @@ static void cam_http_setexp(int fd, const char *req)
     if (cam_qparam(req, "us", v, sizeof(v))) {
         int t = atoi(v);
         if (t < 10) { t = 10; }              /* 1/100000s 以下没意义 */
-        if (t > 1000000) { t = 1000000; }    /* 1 秒上限(帧率会自动降) */
+        if (t > 2000000) { t = 2000000; }    /* 2 秒上限(星光慢门自动降帧至 0.5fps) */
         g_exp_us = t; changed = 1;
     }
     if (cam_qparam(req, "gain", v, sizeof(v))) {
@@ -6495,6 +6557,486 @@ static void web_http_snap4k(int fd, int as_download)
     free(sbuf);
 }
 
+/* ================= 12-bit 无损 RAW (Adobe DNG 1.4) 抓拍 =================
+ * 从 VI pipe 0 (vi_offline_vpss_offline) 临时切成无压缩抓取一帧 12-bit 裸 Bayer,
+ * 按行解包为 16-bit LE (0..4095) 并写入标准 DNG 1.4 头(含 ISP 标定 ColorMatrix1/2、
+ * 实时 AWB AsShotNeutral、黑电平、曝光/ISO/GPS EXIF). 峰值额外内存 < 160 KB, 零大块 malloc. */
+static pthread_mutex_t g_raw_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void dng_w16(unsigned char *p, unsigned int v)
+{
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+}
+
+static void dng_w32(unsigned char *p, unsigned int v)
+{
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+    p[2] = (unsigned char)((v >> 16) & 0xFFu);
+    p[3] = (unsigned char)((v >> 24) & 0xFFu);
+}
+
+static void dng_tag_inline(unsigned char *buf, size_t *pp, unsigned int tag,
+                           unsigned int type, unsigned int cnt, unsigned int val)
+{
+    unsigned char *e = buf + *pp;
+    dng_w16(e + 0, tag);
+    dng_w16(e + 2, type);
+    dng_w32(e + 4, cnt);
+    dng_w32(e + 8, val);
+    *pp += 12;
+}
+
+static void dng_tag_str(unsigned char *buf, size_t *pp, size_t *dp,
+                        unsigned int tag, const char *s)
+{
+    size_t n = strlen(s) + 1;
+    if (n <= 4) {
+        unsigned char *e = buf + *pp;
+        dng_w16(e + 0, tag); dng_w16(e + 2, 2); dng_w32(e + 4, (unsigned int)n);
+        memset(e + 8, 0, 4); memcpy(e + 8, s, n);
+        *pp += 12;
+    } else {
+        dng_tag_inline(buf, pp, tag, 2, (unsigned int)n, (unsigned int)*dp);
+        memcpy(buf + *dp, s, n);
+        *dp += n;
+        if (*dp & 1u) { (*dp)++; }
+    }
+}
+
+static size_t cam_dng_build_hdr(unsigned char *out, size_t cap,
+                                unsigned int w, unsigned int h,
+                                const ot_isp_dng_image_static_info *st, int st_ok,
+                                const unsigned int blc[4])
+{
+    cam_exp_now exp;
+    cam_wb_now wb;
+    double lat = 0, lon = 0, alt = 0;
+    int has_gps = gps_fix_now(&lat, &lon, &alt);
+    time_t now = time(TD_NULL);
+    int has_time = (now > 1700000000);
+    char dt[20] = "1970:01:01 00:00:00";
+    unsigned char cfa[4] = { 0, 1, 1, 2 }; /* RGGB */
+    unsigned int white_lvl = 4095u;
+    unsigned int ill1 = 17u, ill2 = 21u;   /* StdA / D65 */
+    int cm1_n[9] = { 10000, 0, 0, 0, 10000, 0, 0, 0, 10000 };
+    int cm1_d[9] = { 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000 };
+    int cm2_n[9] = { 10000, 0, 0, 0, 10000, 0, 0, 0, 10000 };
+    int cm2_d[9] = { 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000 };
+    unsigned int asn_n[3] = { 256, 256, 256 }, asn_d[3] = { 256, 256, 256 };
+    size_t p, dp, strip_off_pos, exif_ptr_pos, gps_ptr_pos = 0;
+    unsigned int n_ifd0, n_exif, i;
+
+    if (cap < 2048) { return 0; }
+    memset(out, 0, 2048);
+    cam_exp_read(&exp);
+    cam_wb_read(&wb);
+    if (has_time) {
+        struct tm lt;
+        localtime_r(&now, &lt);
+        strftime(dt, sizeof(dt), "%Y:%m:%d %H:%M:%S", &lt);
+    }
+    if (st_ok && st != TD_NULL) {
+        if (st->dng_raw_format.white_level >= 255u && st->dng_raw_format.white_level <= 65535u) {
+            white_lvl = st->dng_raw_format.white_level;
+        }
+        for (i = 0; i < 4; i++) {
+            if (st->dng_raw_format.cfa_pattern[i] <= 2) { cfa[i] = st->dng_raw_format.cfa_pattern[i]; }
+        }
+        if (st->calibration_illuminant1 > 0) { ill1 = st->calibration_illuminant1; }
+        if (st->calibration_illuminant2 > 0) { ill2 = st->calibration_illuminant2; }
+        if (st->color_matrix1[0].denominator != 0 && st->color_matrix1[4].denominator != 0) {
+            for (i = 0; i < 9; i++) {
+                cm1_n[i] = st->color_matrix1[i].numerator;
+                cm1_d[i] = st->color_matrix1[i].denominator ? st->color_matrix1[i].denominator : 1;
+            }
+        }
+        if (st->color_matrix2[0].denominator != 0 && st->color_matrix2[4].denominator != 0) {
+            for (i = 0; i < 9; i++) {
+                cm2_n[i] = st->color_matrix2[i].numerator;
+                cm2_d[i] = st->color_matrix2[i].denominator ? st->color_matrix2[i].denominator : 1;
+            }
+        }
+    }
+    if (wb.r > 0 && wb.b > 0) {
+        unsigned int gg = (wb.gr > 0 && wb.gb > 0) ? (unsigned int)((wb.gr + wb.gb) / 2) : (unsigned int)WB_GAIN_ONE;
+        if (gg == 0) { gg = (unsigned int)WB_GAIN_ONE; }
+        asn_n[0] = gg; asn_d[0] = (unsigned int)wb.r;
+        asn_n[1] = 1;  asn_d[1] = 1;
+        asn_n[2] = gg; asn_d[2] = (unsigned int)wb.b;
+    }
+
+    /* Little-Endian TIFF Header ("II", 42, IFD0 offset = 8) */
+    out[0] = 'I'; out[1] = 'I';
+    dng_w16(out + 2, 42);
+    dng_w32(out + 4, 8);
+
+    /* IFD0: strictly ascending tag order! */
+    n_ifd0 = 31u + (has_time ? 1u : 0u) + (has_gps ? 1u : 0u);
+    p = 8;
+    dng_w16(out + p, n_ifd0); p += 2;
+    dp = p + (size_t)n_ifd0 * 12u + 4u;
+
+    /* 0x00FE NewSubfileType = 0 (Full-resolution image) */
+    dng_tag_inline(out, &p, 0x00FE, 4, 1, 0);
+    /* 0x0100 ImageWidth */
+    dng_tag_inline(out, &p, 0x0100, 4, 1, w);
+    /* 0x0101 ImageLength */
+    dng_tag_inline(out, &p, 0x0101, 4, 1, h);
+    /* 0x0102 BitsPerSample = 16 (unpacked 12-bit values 0..4095) */
+    dng_tag_inline(out, &p, 0x0102, 3, 1, 16);
+    /* 0x0103 Compression = 1 (Uncompressed) */
+    dng_tag_inline(out, &p, 0x0103, 3, 1, 1);
+    /* 0x0106 PhotometricInterpretation = 32803 (CFA) */
+    dng_tag_inline(out, &p, 0x0106, 3, 1, 32803);
+    /* 0x010F Make */
+    dng_tag_str(out, &p, &dp, 0x010F, "TianYuan");
+    /* 0x0110 Model */
+    dng_tag_str(out, &p, &dp, 0x0110, "IMX678-DV500");
+    /* 0x0111 StripOffsets (backfilled below) */
+    strip_off_pos = p + 8;
+    dng_tag_inline(out, &p, 0x0111, 4, 1, 0);
+    /* 0x0112 Orientation = 1 (top-left) */
+    dng_tag_inline(out, &p, 0x0112, 3, 1, 1);
+    /* 0x0115 SamplesPerPixel = 1 */
+    dng_tag_inline(out, &p, 0x0115, 3, 1, 1);
+    /* 0x0116 RowsPerStrip = h */
+    dng_tag_inline(out, &p, 0x0116, 4, 1, h);
+    /* 0x0117 StripByteCounts = w * h * 2 */
+    dng_tag_inline(out, &p, 0x0117, 4, 1, w * h * 2u);
+    /* 0x011A XResolution = 72/1 */
+    dng_tag_inline(out, &p, 0x011A, 5, 1, (unsigned int)dp);
+    dng_w32(out + dp, 72); dng_w32(out + dp + 4, 1); dp += 8;
+    /* 0x011B YResolution = 72/1 */
+    dng_tag_inline(out, &p, 0x011B, 5, 1, (unsigned int)dp);
+    dng_w32(out + dp, 72); dng_w32(out + dp + 4, 1); dp += 8;
+    /* 0x0128 ResolutionUnit = 2 (inch) */
+    dng_tag_inline(out, &p, 0x0128, 3, 1, 2);
+    /* 0x0131 Software */
+    dng_tag_str(out, &p, &dp, 0x0131, "Hi3519DV500 IMX678");
+    /* 0x0132 DateTime */
+    if (has_time) { dng_tag_str(out, &p, &dp, 0x0132, dt); }
+    /* 0x828D CFARepeatPatternDim = {2, 2} (2x SHORT inline LE) */
+    dng_tag_inline(out, &p, 0x828D, 3, 2, 2u | (2u << 16));
+    /* 0x828E CFAPattern = 4 BYTE inline */
+    dng_tag_inline(out, &p, 0x828E, 1, 4,
+        (unsigned int)cfa[0] | ((unsigned int)cfa[1] << 8) |
+        ((unsigned int)cfa[2] << 16) | ((unsigned int)cfa[3] << 24));
+    /* 0x8769 ExifIFDPointer (backfilled) */
+    exif_ptr_pos = p + 8;
+    dng_tag_inline(out, &p, 0x8769, 4, 1, 0);
+    /* 0x8825 GPSInfoIFDPointer (backfilled) */
+    if (has_gps) {
+        gps_ptr_pos = p + 8;
+        dng_tag_inline(out, &p, 0x8825, 4, 1, 0);
+    }
+    /* 0xC612 DNGVersion = 1.4.0.0 */
+    dng_tag_inline(out, &p, 0xC612, 1, 4, 1u | (4u << 8));
+    /* 0xC613 DNGBackwardVersion = 1.1.0.0 */
+    dng_tag_inline(out, &p, 0xC613, 1, 4, 1u | (1u << 8));
+    /* 0xC614 UniqueCameraModel */
+    dng_tag_str(out, &p, &dp, 0xC614, "TianYuan IMX678-DV500");
+    /* 0xC619 BlackLevelRepeatDim = {2, 2} */
+    dng_tag_inline(out, &p, 0xC619, 3, 2, 2u | (2u << 16));
+    /* 0xC61A BlackLevel = 4x LONG */
+    dng_tag_inline(out, &p, 0xC61A, 4, 4, (unsigned int)dp);
+    for (i = 0; i < 4; i++) { dng_w32(out + dp, blc[i]); dp += 4; }
+    /* 0xC61D WhiteLevel = 4095 */
+    dng_tag_inline(out, &p, 0xC61D, 4, 1, white_lvl);
+    /* 0xC621 ColorMatrix1 (9x SRATIONAL) */
+    dng_tag_inline(out, &p, 0xC621, 10, 9, (unsigned int)dp);
+    for (i = 0; i < 9; i++) { dng_w32(out + dp, (unsigned int)cm1_n[i]); dng_w32(out + dp + 4, (unsigned int)cm1_d[i]); dp += 8; }
+    /* 0xC622 ColorMatrix2 (9x SRATIONAL) */
+    dng_tag_inline(out, &p, 0xC622, 10, 9, (unsigned int)dp);
+    for (i = 0; i < 9; i++) { dng_w32(out + dp, (unsigned int)cm2_n[i]); dng_w32(out + dp + 4, (unsigned int)cm2_d[i]); dp += 8; }
+    /* 0xC628 AsShotNeutral (3x RATIONAL) */
+    dng_tag_inline(out, &p, 0xC628, 5, 3, (unsigned int)dp);
+    for (i = 0; i < 3; i++) { dng_w32(out + dp, asn_n[i]); dng_w32(out + dp + 4, asn_d[i]); dp += 8; }
+    /* 0xC65A CalibrationIlluminant1 */
+    dng_tag_inline(out, &p, 0xC65A, 3, 1, ill1);
+    /* 0xC65B CalibrationIlluminant2 */
+    dng_tag_inline(out, &p, 0xC65B, 3, 1, ill2);
+    /* Next IFD = 0 */
+    dng_w32(out + p, 0);
+
+    /* ---- Exif SubIFD ---- */
+    if (dp & 3u) { dp = (dp + 3u) & ~3u; }
+    dng_w32(out + exif_ptr_pos, (unsigned int)dp);
+    p = dp;
+    n_exif = 1u + (exp.us > 0 ? 1u : 0u) + (exp.iso > 0 ? 1u : 0u) + (has_time ? 1u : 0u);
+    dng_w16(out + p, n_exif); p += 2;
+    dp = p + (size_t)n_exif * 12u + 4u;
+    if (exp.us > 0) {
+        dng_tag_inline(out, &p, 0x829A, 5, 1, (unsigned int)dp);
+        dng_w32(out + dp, (unsigned int)exp.us); dng_w32(out + dp + 4, 1000000u); dp += 8;
+    }
+    if (exp.iso > 0) {
+        unsigned int iso = (exp.iso > 65535) ? 65535u : (unsigned int)exp.iso;
+        dng_tag_inline(out, &p, 0x8827, 3, 1, iso);
+    }
+    dng_tag_inline(out, &p, 0x9000, 7, 4, (unsigned int)'0' | ((unsigned int)'2' << 8) | ((unsigned int)'3' << 16) | ((unsigned int)'0' << 24));
+    if (has_time) { dng_tag_str(out, &p, &dp, 0x9003, dt); }
+    dng_w32(out + p, 0);
+
+    /* ---- GPS SubIFD ---- */
+    if (has_gps) {
+        unsigned int d, m, s10k;
+        if (dp & 3u) { dp = (dp + 3u) & ~3u; }
+        dng_w32(out + gps_ptr_pos, (unsigned int)dp);
+        p = dp;
+        dng_w16(out + p, 7); p += 2;
+        dp = p + 7u * 12u + 4u;
+        dng_tag_inline(out, &p, 0x0000, 1, 4, 2u | (3u << 8));
+        dng_tag_inline(out, &p, 0x0001, 2, 2, (unsigned int)(lat >= 0 ? 'N' : 'S'));
+        ex_deg_dms(lat, &d, &m, &s10k);
+        dng_tag_inline(out, &p, 0x0002, 5, 3, (unsigned int)dp);
+        dng_w32(out + dp, d); dng_w32(out + dp + 4, 1); dp += 8;
+        dng_w32(out + dp, m); dng_w32(out + dp + 4, 1); dp += 8;
+        dng_w32(out + dp, s10k); dng_w32(out + dp + 4, 10000); dp += 8;
+        dng_tag_inline(out, &p, 0x0003, 2, 2, (unsigned int)(lon >= 0 ? 'E' : 'W'));
+        ex_deg_dms(lon, &d, &m, &s10k);
+        dng_tag_inline(out, &p, 0x0004, 5, 3, (unsigned int)dp);
+        dng_w32(out + dp, d); dng_w32(out + dp + 4, 1); dp += 8;
+        dng_w32(out + dp, m); dng_w32(out + dp + 4, 1); dp += 8;
+        dng_w32(out + dp, s10k); dng_w32(out + dp + 4, 10000); dp += 8;
+        dng_tag_inline(out, &p, 0x0005, 1, 1, alt < 0 ? 1u : 0u);
+        dng_tag_inline(out, &p, 0x0006, 5, 1, (unsigned int)dp);
+        dng_w32(out + dp, (unsigned int)(fabs(alt) * 10.0 + 0.5)); dng_w32(out + dp + 4, 10); dp += 8;
+        dng_w32(out + p, 0);
+    }
+
+    /* Align pixel data to 16-byte boundary */
+    dp = (dp + 15u) & ~15u;
+    if (dp > cap) { return 0; }
+    dng_w32(out + strip_off_pos, (unsigned int)dp);
+    return dp;
+}
+
+static void cam_raw_unpack_row(const unsigned char *src, unsigned short *dst,
+                               unsigned int width, ot_pixel_format fmt)
+{
+    unsigned int i;
+    if (fmt == OT_PIXEL_FORMAT_RGB_BAYER_12BPP) {
+        unsigned int pairs = width / 2u;
+        for (i = 0; i < pairs; i++) {
+            const unsigned char *s = src + i * 3u;
+            unsigned int v = (unsigned int)s[0] | ((unsigned int)s[1] << 8) | ((unsigned int)s[2] << 16);
+            dst[i * 2u]      = (unsigned short)(v & 0xFFFu);
+            dst[i * 2u + 1u] = (unsigned short)((v >> 12) & 0xFFFu);
+        }
+    } else if (fmt == OT_PIXEL_FORMAT_RGB_BAYER_10BPP) {
+        unsigned int quads = width / 4u;
+        for (i = 0; i < quads; i++) {
+            const unsigned char *s = src + i * 5u;
+            unsigned long long v = (unsigned long long)s[0] | ((unsigned long long)s[1] << 8) |
+                                   ((unsigned long long)s[2] << 16) | ((unsigned long long)s[3] << 24) |
+                                   ((unsigned long long)s[4] << 32);
+            dst[i * 4u + 0u] = (unsigned short)((v >> 0) & 0x3FFu);
+            dst[i * 4u + 1u] = (unsigned short)((v >> 10) & 0x3FFu);
+            dst[i * 4u + 2u] = (unsigned short)((v >> 20) & 0x3FFu);
+            dst[i * 4u + 3u] = (unsigned short)((v >> 30) & 0x3FFu);
+        }
+    } else {
+        /* 16-bit aligned fallback */
+        memcpy(dst, src, (size_t)width * 2u);
+    }
+}
+
+/* Capture one 12-bit RAW frame from VI pipe 0 and stream as DNG either to SD file (save_path!=NULL)
+ * or directly to HTTP socket (http_fd >= 0). Returns 0 on success. */
+static int cam_raw_capture_dng(const char *save_path, int http_fd, char *msg, int msg_cap)
+{
+    ot_vi_frame_dump_attr dump_attr, bak_dump;
+    ot_vi_pipe_attr pipe_attr, bak_pipe;
+    ot_video_frame_info frame;
+    ot_isp_pub_attr pub;
+    ot_isp_dng_image_static_info dng_st;
+    ot_isp_black_level_attr blc_attr;
+    unsigned int blc[4] = { 200u, 200u, 200u, 200u };
+    int pipe_changed = 0, dump_changed = 0, got_frame = 0, st_ok = 0;
+    unsigned char *virt = TD_NULL;
+    unsigned char *row_raw = TD_NULL;
+    unsigned short *row_chunk = TD_NULL;
+    unsigned char hdr[2048];
+    size_t hdr_len, map_size = 0;
+    unsigned int crop_x = 0, crop_y = 0, out_w = 0, out_h = 0, stride = 0, y;
+    FILE *fp = TD_NULL;
+    int rc = -1, tries;
+    const unsigned int CHUNK_ROWS = 16u;
+
+    pthread_mutex_lock(&g_raw_lock);
+
+    if (ss_mpi_vi_get_pipe_frame_dump_attr(0, &bak_dump) != TD_SUCCESS) {
+        if (msg) { snprintf(msg, msg_cap, "获取 VI dump 属性失败"); }
+        goto cleanup;
+    }
+    if (ss_mpi_vi_get_pipe_attr(0, &bak_pipe) != TD_SUCCESS) {
+        if (msg) { snprintf(msg, msg_cap, "获取 VI pipe 属性失败"); }
+        goto cleanup;
+    }
+
+    pipe_attr = bak_pipe;
+    if (pipe_attr.compress_mode != OT_COMPRESS_MODE_NONE) {
+        pipe_attr.compress_mode = OT_COMPRESS_MODE_NONE;
+        if (ss_mpi_vi_set_pipe_attr(0, &pipe_attr) != TD_SUCCESS) {
+            if (msg) { snprintf(msg, msg_cap, "切无压缩 RAW 失败"); }
+            goto cleanup;
+        }
+        pipe_changed = 1;
+    }
+
+    dump_attr.enable = TD_TRUE;
+    dump_attr.depth  = 2;
+    if (ss_mpi_vi_set_pipe_frame_dump_attr(0, &dump_attr) != TD_SUCCESS) {
+        if (msg) { snprintf(msg, msg_cap, "开启 VI RAW dump 失败"); }
+        goto cleanup;
+    }
+    dump_changed = 1;
+
+    /* Skip any buffered line-compressed frames until an uncompressed frame arrives */
+    for (tries = 0; tries < 8; tries++) {
+        if (ss_mpi_vi_get_pipe_frame(0, &frame, 2500) != TD_SUCCESS) { break; }
+        if (frame.video_frame.compress_mode == OT_COMPRESS_MODE_NONE) {
+            got_frame = 1;
+            break;
+        }
+        (td_void)ss_mpi_vi_release_pipe_frame(0, &frame);
+    }
+    if (!got_frame) {
+        if (msg) { snprintf(msg, msg_cap, "等待无压缩 RAW 帧超时"); }
+        goto cleanup;
+    }
+
+    stride = frame.video_frame.stride[0];
+    out_w  = frame.video_frame.width;
+    out_h  = frame.video_frame.height;
+    if (ot_mpi_isp_get_pub_attr(0, &pub) == TD_SUCCESS) {
+        unsigned int wx = (unsigned int)pub.wnd_rect.x & ~1u;
+        unsigned int wy = (unsigned int)pub.wnd_rect.y & ~1u;
+        unsigned int ww = (unsigned int)pub.wnd_rect.width & ~1u;
+        unsigned int wh = (unsigned int)pub.wnd_rect.height & ~1u;
+        if (ww >= 640 && wh >= 480 && wx + ww <= out_w && wy + wh <= out_h) {
+            crop_x = wx; crop_y = wy; out_w = ww; out_h = wh;
+        }
+    }
+
+    (td_void)memset_s(&dng_st, sizeof(dng_st), 0, sizeof(dng_st));
+    st_ok = (ot_mpi_isp_get_dng_image_static_info(0, &dng_st) == TD_SUCCESS);
+    if (ot_mpi_isp_get_black_level_attr(0, &blc_attr) == TD_SUCCESS) {
+        int i;
+        for (i = 0; i < 4; i++) {
+            unsigned int b14 = blc_attr.manual_attr.black_level[0][i];
+            if (b14 > 0 && b14 < 16384u) { blc[i] = b14 >> 2; } /* 14-bit ISP BLC -> 12-bit RAW */
+        }
+    }
+
+    map_size = (size_t)stride * (size_t)frame.video_frame.height;
+    virt = (unsigned char *)ss_mpi_sys_mmap(frame.video_frame.phys_addr[0], (td_u32)map_size);
+    if (virt == TD_NULL) {
+        if (msg) { snprintf(msg, msg_cap, "mmap RAW 缓冲失败"); }
+        goto cleanup;
+    }
+
+    row_raw = (unsigned char *)malloc(stride);
+    row_chunk = (unsigned short *)malloc((size_t)out_w * 2u * CHUNK_ROWS);
+    if (row_raw == TD_NULL || row_chunk == TD_NULL) {
+        if (msg) { snprintf(msg, msg_cap, "内存不足"); }
+        goto cleanup;
+    }
+
+    hdr_len = cam_dng_build_hdr(hdr, sizeof(hdr), out_w, out_h, &dng_st, st_ok, blc);
+    if (hdr_len == 0) {
+        if (msg) { snprintf(msg, msg_cap, "生成 DNG 头失败"); }
+        goto cleanup;
+    }
+
+    if (save_path != TD_NULL) {
+        fp = fopen(save_path, "wb");
+        if (fp == TD_NULL) {
+            if (msg) { snprintf(msg, msg_cap, "写卡失败: %s", strerror(errno)); }
+            goto cleanup;
+        }
+        setvbuf(fp, TD_NULL, _IOFBF, 65536);
+        if (fwrite(hdr, 1, hdr_len, fp) != hdr_len) {
+            if (msg) { snprintf(msg, msg_cap, "写 DNG 头失败(卡满?)"); }
+            goto cleanup;
+        }
+    } else if (http_fd >= 0) {
+        char hhdr[280];
+        size_t total = hdr_len + (size_t)out_w * (size_t)out_h * 2u;
+        int hn = snprintf(hhdr, sizeof(hhdr),
+            "HTTP/1.0 200 OK\r\nContent-Type: image/x-adobe-dng\r\n"
+            "Content-Disposition: attachment; filename=\"imx678_raw12.dng\"\r\n"
+            "Content-Length: %zu\r\nConnection: close\r\n\r\n", total);
+        if (web_write_all(http_fd, hhdr, (size_t)hn) != 0 ||
+            web_write_all(http_fd, hdr, hdr_len) != 0) {
+            goto cleanup;
+        }
+    }
+
+    {
+        unsigned int row_in_chunk = 0;
+        size_t x_byte_off = (frame.video_frame.pixel_format == OT_PIXEL_FORMAT_RGB_BAYER_12BPP)
+                            ? ((size_t)crop_x * 3u / 2u) : ((size_t)crop_x * 2u);
+        for (y = 0; y < out_h; y++) {
+            /* Copy one row from uncached MMZ to cached RAM before bit-unpacking */
+            memcpy(row_raw, virt + (size_t)(crop_y + y) * stride, stride);
+            cam_raw_unpack_row(row_raw + x_byte_off,
+                               row_chunk + (size_t)row_in_chunk * out_w,
+                               out_w, frame.video_frame.pixel_format);
+            row_in_chunk++;
+            if (row_in_chunk == CHUNK_ROWS || y + 1u == out_h) {
+                size_t bytes = (size_t)row_in_chunk * (size_t)out_w * 2u;
+                if (fp != TD_NULL) {
+                    if (fwrite(row_chunk, 1, bytes, fp) != bytes) {
+                        if (msg) { snprintf(msg, msg_cap, "写 DNG 数据失败(卡满?)"); }
+                        goto cleanup;
+                    }
+                } else if (http_fd >= 0) {
+                    if (web_write_all(http_fd, row_chunk, bytes) != 0) { goto cleanup; }
+                }
+                row_in_chunk = 0;
+            }
+        }
+    }
+
+    if (fp != TD_NULL) {
+        fflush(fp);
+        fsync(fileno(fp));
+        fclose(fp);
+        fp = TD_NULL;
+        g_sd_wr_bytes += (unsigned long long)(hdr_len + (size_t)out_w * (size_t)out_h * 2u);
+    }
+    rc = 0;
+
+cleanup:
+    if (fp != TD_NULL) {
+        fclose(fp);
+        if (rc != 0 && save_path != TD_NULL) { unlink(save_path); }
+    }
+    if (row_chunk != TD_NULL) { free(row_chunk); }
+    if (row_raw != TD_NULL) { free(row_raw); }
+    if (virt != TD_NULL) { (td_void)ss_mpi_sys_munmap(virt, (td_u32)map_size); }
+    if (got_frame) { (td_void)ss_mpi_vi_release_pipe_frame(0, &frame); }
+    if (dump_changed) { (td_void)ss_mpi_vi_set_pipe_frame_dump_attr(0, &bak_dump); }
+    if (pipe_changed) { (td_void)ss_mpi_vi_set_pipe_attr(0, &bak_pipe); }
+    pthread_mutex_unlock(&g_raw_lock);
+    return rc;
+}
+
+static void web_http_downraw(int fd)
+{
+    char err[128] = "capture failed";
+    if (cam_raw_capture_dng(TD_NULL, fd, err, sizeof(err)) != 0) {
+        char resp[256];
+        int n = snprintf(resp, sizeof(resp),
+            "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+            (int)strlen(err), err);
+        (void)web_write_all(fd, resp, (size_t)n);
+    }
+}
+
 /* reader thread: keep the newest MJPEG frame available */
 static void *web_reader_thread(void *arg)
 {
@@ -6663,6 +7205,10 @@ static void cam_isp_apply(void)
 
 /* 拍照存卡: 存 4K 原图到 SD 卡 (实现在 SD 模块里) */
 static void sd_save_photo(char *out, int cap);
+static void sd_save_raw(char *out, int cap);
+static void cam_http_tl(int fd);
+static void cam_http_settl(int fd, const char *req);
+static void tl_evf_snap(int *on, int *cnt, int *next_s);
 static void web_save_jpeg(char *out, int cap)
 {
     sd_save_photo(out, cap);
@@ -6728,7 +7274,8 @@ static void *web_client_thread(void *arg)
                    strstr(req, "GET /zoom") != TD_NULL || strstr(req, "GET /setzoom") != TD_NULL ||
                    strstr(req, "GET /exec") != TD_NULL || strstr(req, "GET /sd") != TD_NULL ||
                    strstr(req, "GET /poweroff") != TD_NULL || strstr(req, "GET /setflip") != TD_NULL ||
-                   strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL) {
+                   strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL ||
+                   strstr(req, "GET /downraw") != TD_NULL || strstr(req, "GET /tl") != TD_NULL) {
             if (!authed) {
                 cam_http_401(fd);
             } else if (strstr(req, "GET /gpsfeed") != TD_NULL) {
@@ -6741,6 +7288,16 @@ static void *web_client_thread(void *arg)
                 cam_http_sd(fd, req);
             } else if (strstr(req, "GET /snap4k") != TD_NULL) {
                 web_http_snap4k(fd, 0);
+            } else if (strstr(req, "GET /downraw") != TD_NULL) {
+                web_http_downraw(fd);
+            } else if (strstr(req, "GET /saveraw") != TD_NULL) {
+                char rmsg[160];
+                sd_save_raw(rmsg, sizeof(rmsg));
+                cam_http_text(fd, rmsg);
+            } else if (strstr(req, "GET /settl") != TD_NULL) {
+                cam_http_settl(fd, req);
+            } else if (strstr(req, "GET /tl") != TD_NULL) {
+                cam_http_tl(fd);
             } else if (strstr(req, "GET /down4k") != TD_NULL) {
                 web_http_snap4k(fd, 1);
             } else if (strstr(req, "GET /regs") != TD_NULL) {
@@ -7441,6 +7998,7 @@ static void sd_scan_names(void)
     if (d == TD_NULL) { return; }
     while ((e = readdir(d)) != TD_NULL) {
         if (sscanf(e->d_name, "IMG_%d.jpg", &n) == 1 && n > mi) { mi = n; }
+        if (sscanf(e->d_name, "IMG_%d.dng", &n) == 1 && n > mi) { mi = n; }
         if (sscanf(e->d_name, "VID_%d.mp4", &n) == 1 && n > mv) { mv = n; }
     }
     closedir(d);
@@ -7590,6 +8148,166 @@ static void sd_save_photo(char *out, int cap)
     pthread_mutex_lock(&g_photo_lock);
     sd_save_photo_locked(out, cap);
     pthread_mutex_unlock(&g_photo_lock);
+}
+
+static void sd_save_raw(char *out, int cap)
+{
+    char path[96], name[28], err[128] = "";
+    struct stat st;
+    if (!g_sd_mounted) { snprintf(out, cap, "没有可用的存储卡"); return; }
+    g_sd_act++;
+    pthread_mutex_lock(&g_sd_name_lock);
+    snprintf(name, sizeof(name), "IMG_%04d.dng", g_sd_next_img++);
+    pthread_mutex_unlock(&g_sd_name_lock);
+    snprintf(path, sizeof(path), SD_DIR "/%s", name);
+    if (cam_raw_capture_dng(path, -1, err, sizeof(err)) != 0) {
+        snprintf(out, cap, "DNG 抓拍失败: %s", err[0] ? err : "unknown");
+        return;
+    }
+    if (stat(path, &st) == 0) {
+        snprintf(out, cap, "已保存 %s (12-bit RAW, %.1f MB)", name, (double)st.st_size / (1024.0 * 1024.0));
+    } else {
+        snprintf(out, cap, "已保存 %s (12-bit RAW)", name);
+    }
+}
+
+/* ---------------- 延时摄影 (Timelapse / CinemaDNG) ---------------- */
+static pthread_mutex_t g_tl_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int g_tl_on = 0;
+static int g_tl_iv = 5;        /* 间隔秒数 2..3600 */
+static int g_tl_fmt = 0;       /* 0=JPG 1=DNG 2=JPG+DNG */
+static int g_tl_limit = 0;     /* 0=不限 */
+static int g_tl_cnt = 0;
+static int g_tl_next_s = 0;
+static char g_tl_last[96] = "";
+static pthread_t g_tl_th;
+static int g_tl_run = 0;
+
+static void tl_evf_snap(int *on, int *cnt, int *next_s)
+{
+    if (on) { *on = g_tl_on; }
+    if (cnt) { *cnt = g_tl_cnt; }
+    if (next_s) { *next_s = g_tl_next_s; }
+}
+
+static long long tl_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static void *tl_thread(void *arg)
+{
+    long long next_ms = 0;
+    int was_on = 0;
+    (td_void)arg;
+    (td_void)prctl(PR_SET_NAME, "cam_tl", 0, 0, 0);
+    while (g_sample_venc_exit == TD_FALSE) {
+        int on, iv, fmt, lim;
+        long long now = tl_mono_ms();
+        pthread_mutex_lock(&g_tl_lock);
+        on = g_tl_on; iv = g_tl_iv; fmt = g_tl_fmt; lim = g_tl_limit;
+        pthread_mutex_unlock(&g_tl_lock);
+
+        if (!on) {
+            was_on = 0;
+            g_tl_next_s = 0;
+            usleep(200000);
+            continue;
+        }
+        if (!was_on) {
+            was_on = 1;
+            next_ms = now; /* 启动立刻拍第一张 */
+        }
+        if (now < next_ms) {
+            g_tl_next_s = (int)((next_ms - now + 999LL) / 1000LL);
+            usleep(200000);
+            continue;
+        }
+        /* 检查 SD 卡与剩余空间 (> 64MB) */
+        {
+            long long tot = 0, fr = 0;
+            sd_space(&tot, &fr);
+            if (!g_sd_mounted || fr < 64) {
+                pthread_mutex_lock(&g_tl_lock);
+                g_tl_on = 0;
+                snprintf(g_tl_last, sizeof(g_tl_last), "%s", g_sd_mounted ? "存储卡空间不足(<64MB)" : "存储卡已拔出");
+                pthread_mutex_unlock(&g_tl_lock);
+                continue;
+            }
+        }
+        /* 拍摄一帧 */
+        {
+            char m1[128] = "", m2[128] = "";
+            if (fmt == 0 || fmt == 2) { sd_save_photo(m1, sizeof(m1)); }
+            if (fmt == 1 || fmt == 2) { sd_save_raw(m2, sizeof(m2)); }
+            pthread_mutex_lock(&g_tl_lock);
+            g_tl_cnt++;
+            snprintf(g_tl_last, sizeof(g_tl_last), "%s", m2[0] ? m2 : m1);
+            if (lim > 0 && g_tl_cnt >= lim) { g_tl_on = 0; }
+            pthread_mutex_unlock(&g_tl_lock);
+        }
+        next_ms += (long long)iv * 1000LL;
+        if (next_ms < tl_mono_ms()) { next_ms = tl_mono_ms() + (long long)iv * 1000LL; }
+    }
+    return TD_NULL;
+}
+
+static void cam_http_tl(int fd)
+{
+    char j[256], last[96];
+    int on, iv, fmt, lim, cnt, nxt, n;
+    pthread_mutex_lock(&g_tl_lock);
+    on = g_tl_on; iv = g_tl_iv; fmt = g_tl_fmt; lim = g_tl_limit;
+    cnt = g_tl_cnt; nxt = g_tl_next_s;
+    snprintf(last, sizeof(last), "%s", g_tl_last);
+    pthread_mutex_unlock(&g_tl_lock);
+    n = snprintf(j, sizeof(j),
+        "{\"on\":%d,\"iv\":%d,\"fmt\":%d,\"limit\":%d,\"cnt\":%d,\"next\":%d,\"last\":\"%s\"}",
+        on, iv, fmt, lim, cnt, nxt, last);
+    cam_http_body(fd, "application/json", j, n);
+}
+
+static void cam_http_settl(int fd, const char *req)
+{
+    char v[16];
+    int want_on = -1;
+    pthread_mutex_lock(&g_tl_lock);
+    if (cam_qparam(req, "iv", v, sizeof(v)) && v[0]) {
+        int iv = atoi(v);
+        if (iv < 2) { iv = 2; }
+        if (iv > 3600) { iv = 3600; }
+        g_tl_iv = iv;
+    }
+    if (cam_qparam(req, "fmt", v, sizeof(v)) && v[0]) {
+        int f = atoi(v);
+        if (f < 0 || f > 2) { f = 0; }
+        g_tl_fmt = f;
+    }
+    if (cam_qparam(req, "limit", v, sizeof(v)) && v[0]) {
+        int l = atoi(v);
+        if (l < 0) { l = 0; }
+        if (l > 9999) { l = 9999; }
+        g_tl_limit = l;
+    }
+    if (cam_qparam(req, "on", v, sizeof(v)) && v[0]) {
+        want_on = atoi(v) ? 1 : 0;
+        if (want_on && !g_sd_mounted) {
+            pthread_mutex_unlock(&g_tl_lock);
+            cam_http_text(fd, "没有可用的存储卡");
+            return;
+        }
+        if (want_on && !g_tl_on) {
+            g_tl_cnt = 0;
+            g_tl_last[0] = '\0';
+        }
+        g_tl_on = want_on;
+    }
+    pthread_mutex_unlock(&g_tl_lock);
+    if (want_on == 1) { cam_http_text(fd, "延时摄影已开始"); }
+    else if (want_on == 0) { cam_http_text(fd, "延时摄影已停止"); }
+    else { cam_http_text(fd, "已更新延时参数"); }
 }
 
 /* ---------------- MP4 封装 ---------------- */
@@ -8444,6 +9162,7 @@ static void sd_http_get(int fd, const char *req)
     }
     if (strstr(name, ".jpg") || strstr(name, ".JPG")) { ct = "image/jpeg"; }
     else if (strstr(name, ".mp4") || strstr(name, ".MP4")) { ct = "video/mp4"; }
+    else if (strstr(name, ".dng") || strstr(name, ".DNG")) { ct = "image/x-adobe-dng"; }
     hn = snprintf(hdr, sizeof(hdr),
         "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\n%s%s%s\r\nConnection: close\r\n\r\n",
         ct, (long long)st.st_size,
@@ -8535,14 +9254,17 @@ static void cam_sd_start(void)
 {
     if (pthread_create(&g_sd_mon_th, TD_NULL, sd_mon_thread, TD_NULL) == 0) { g_sd_mon_run = 1; }
     if (pthread_create(&g_rec_wr_th, TD_NULL, rec_writer_thread, TD_NULL) == 0) { g_rec_wr_run = 1; }
+    if (pthread_create(&g_tl_th, TD_NULL, tl_thread, TD_NULL) == 0) { g_tl_run = 1; }
 }
 
 static void cam_sd_stop(void)
 {
     g_rec_on = 0;
+    g_tl_on = 0;
     pthread_mutex_lock(&g_rec_qlock);
     pthread_cond_broadcast(&g_rec_qcond);
     pthread_mutex_unlock(&g_rec_qlock);
+    if (g_tl_run) { (td_void)pthread_join(g_tl_th, TD_NULL); g_tl_run = 0; }
     if (g_rec_wr_run) { (td_void)pthread_join(g_rec_wr_th, TD_NULL); g_rec_wr_run = 0; }
     if (g_sd_mon_run) { (td_void)pthread_join(g_sd_mon_th, TD_NULL); g_sd_mon_run = 0; }
 }
@@ -8949,6 +9671,10 @@ static int g_det_rgn_ready = 0;
 #define VIS_MASK_BYTES  (VIS_MASK_STRIDE * VIS_MASK_H)
 static unsigned char g_peak_mask[VIS_MASK_BYTES];
 static unsigned char g_zebra_mask[VIS_MASK_BYTES];
+/* 假色曝光分级图: 4 bit/像素 (0=透明 1=紫死黑 2=蓝暗部 3=绿中灰 4=粉肤色 5=黄高光 6=红过曝) */
+#define VIS_FC_STRIDE (VIS_MASK_W / 2)
+#define VIS_FC_BYTES  (VIS_FC_STRIDE * VIS_MASK_H)
+static unsigned char g_fc_map[VIS_FC_BYTES];
 static int g_vis_mw = 0, g_vis_mh = 0;     /* 掩膜里实际有效的宽高(0=还没算过) */
 static pthread_mutex_t g_vis_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -9090,10 +9816,12 @@ static void cam_vis_blit(unsigned char *base, int stride)
 {
     /* 描边颜色 ARGB1555: 红/黄/青/白 */
     static const unsigned short peak_col[4] = { 0xFC00, 0xFFE0, 0x83FF, 0xFFFF };
+    /* 假色曝光 ARGB1555 LUT: 0=透明 1=紫(0-6%) 2=蓝(6-16%) 3=绿(39-49%中灰) 4=粉(49-61%肤色) 5=黄(78-92%高光) 6=红(>92%过曝) */
+    static const unsigned short fc_col[7] = { 0x0000, 0xB81F, 0x819F, 0x83E0, 0xFC18, 0xFFE0, 0xFC00 };
     unsigned short pc;
     int mw, mh, sx, sy, r, c, dx, dy;
-    int peak = g_peak_en, zeb = g_zebra_en;
-    if (!peak && !zeb) { return; }
+    int peak = g_peak_en, zeb = g_zebra_en, fc = g_fcolor_en;
+    if (!peak && !zeb && !fc) { return; }
     pc = peak_col[g_peak_color & 3];
     pthread_mutex_lock(&g_vis_lock);
     mw = g_vis_mw; mh = g_vis_mh;
@@ -9104,14 +9832,21 @@ static void cam_vis_blit(unsigned char *base, int stride)
         for (r = 0; r < mh; r++) {
             const unsigned char *pr = g_peak_mask + (size_t)r * VIS_MASK_STRIDE;
             const unsigned char *zr = g_zebra_mask + (size_t)r * VIS_MASK_STRIDE;
+            const unsigned char *fr = g_fc_map + (size_t)r * VIS_FC_STRIDE;
             for (c = 0; c < mw; c++) {
                 unsigned char bit = (unsigned char)(0x80 >> (c & 7));
                 int on_p = peak && (pr[c >> 3] & bit);
                 int on_z = zeb && (zr[c >> 3] & bit);
+                unsigned int fz = 0;
                 unsigned short col;
                 int px, py;
-                if (!on_p && !on_z) { continue; }
-                col = on_p ? pc : 0xFFFF;          /* 斑马纹白色斜纹 */
+                if (fc) {
+                    unsigned char b = fr[c >> 1];
+                    fz = (c & 1) ? (b & 0x0Fu) : ((b >> 4) & 0x0Fu);
+                    if (fz > 6u) { fz = 0u; }
+                }
+                if (!on_p && !on_z && !fz) { continue; }
+                col = on_p ? pc : (on_z ? 0xFFFF : fc_col[fz]);
                 px = c * sx; py = r * sy;
                 for (dy = 0; dy < sy; dy++) {
                     unsigned short *row = (unsigned short *)(base + (size_t)(py + dy) * stride);
@@ -9121,6 +9856,87 @@ static void cam_vis_blit(unsigned char *base, int stride)
         }
     }
     pthread_mutex_unlock(&g_vis_lock);
+    /* 假色开启时在底部中央画色标条 */
+    if (fc) {
+        static const unsigned short leg_c[6] = { 0xB81F, 0x819F, 0x83E0, 0xFC18, 0xFFE0, 0xFC00 };
+        static const char *leg_t[6] = { "BLK", "SHD", "45%", "SKN", "HI", "CLIP" };
+        int k, bx = (DET_W - 6 * 64) / 2, by = DET_H - 28;
+        for (k = 0; k < 6; k++) {
+            int x0 = bx + k * 64, yy, xx;
+            for (yy = by; yy < by + 20; yy++) {
+                unsigned short *row = (unsigned short *)(base + (size_t)yy * stride);
+                for (xx = x0; xx < x0 + 62; xx++) { row[xx] = leg_c[k]; }
+            }
+            cam_txt_blit(base, stride, DET_W, DET_H, x0 + 10, by + 2, leg_t[k], 1, 0x8000);
+        }
+    }
+}
+
+/* 构图辅助线: 1=九宫格三分线 2=中心十字+90%安全框 3=2.35:1电影遮幅 4=九宫格+2.35:1 */
+static void cam_guide_draw(unsigned char *base, int stride)
+{
+    int m = g_guide_mode;
+    int x, y;
+    if (m <= 0) { return; }
+    /* 2.35:1 电影画幅遮幅 (1280/2.35 = 544 -> 上下各 88px 半透明棋盘黑边 + 白边线) */
+    if (m == 3 || m == 4) {
+        const int bar = 88;
+        for (y = 0; y < bar; y++) {
+            unsigned short *rt = (unsigned short *)(base + (size_t)y * stride);
+            unsigned short *rb = (unsigned short *)(base + (size_t)(DET_H - 1 - y) * stride);
+            for (x = 0; x < DET_W; x++) {
+                if (((x + y) & 1) == 0) { rt[x] = 0x8000; rb[x] = 0x8000; }
+            }
+        }
+        for (x = 0; x < DET_W; x++) {
+            cam_det_px(base, stride, DET_W, DET_H, x, bar, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, x, DET_H - 1 - bar, 0xFFFF);
+        }
+    }
+    /* 九宫格三分线 */
+    if (m == 1 || m == 4) {
+        int vx[2] = { DET_W / 3, DET_W * 2 / 3 };
+        int hy[2] = { DET_H / 3, DET_H * 2 / 3 };
+        int y0 = (m == 4) ? 88 : 0, y1 = (m == 4) ? (DET_H - 88) : DET_H;
+        for (y = y0; y < y1; y++) {
+            cam_det_px(base, stride, DET_W, DET_H, vx[0] + 1, y, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, vx[0], y, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, vx[1] + 1, y, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, vx[1], y, 0xFFFF);
+        }
+        for (x = 0; x < DET_W; x++) {
+            cam_det_px(base, stride, DET_W, DET_H, x, hy[0] + 1, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, x, hy[0], 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, x, hy[1] + 1, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, x, hy[1], 0xFFFF);
+        }
+    }
+    /* 中心十字 + 90% 动作安全框四角 */
+    if (m == 2) {
+        int cx = DET_W / 2, cy = DET_H / 2, i;
+        int sx0 = DET_W / 20, sx1 = DET_W - 1 - DET_W / 20;
+        int sy0 = DET_H / 20, sy1 = DET_H - 1 - DET_H / 20;
+        for (i = 8; i <= 36; i++) {
+            cam_det_px(base, stride, DET_W, DET_H, cx - i, cy + 1, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, cx - i, cy, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, cx + i, cy + 1, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, cx + i, cy, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, cx + 1, cy - i, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, cx, cy - i, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, cx + 1, cy + i, 0x8000);
+            cam_det_px(base, stride, DET_W, DET_H, cx, cy + i, 0xFFFF);
+        }
+        for (i = 0; i < 36; i++) {
+            cam_det_px(base, stride, DET_W, DET_H, sx0 + i, sy0, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx0, sy0 + i, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx1 - i, sy0, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx1, sy0 + i, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx0 + i, sy1, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx0, sy1 - i, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx1 - i, sy1, 0xFFFF);
+            cam_det_px(base, stride, DET_W, DET_H, sx1, sy1 - i, 0xFFFF);
+        }
+    }
 }
 
 /* 对焦测量区: 跟主体(检测框最大的那个) > 中心块 > 全画幅.
@@ -9285,7 +10101,13 @@ static void cam_evf_draw(unsigned char *base, int stride)
             cam_txt_blit(base, stride, DET_W, DET_H, tx + 2, ty + lh + 6, r2, DET_TXT_SCALE, 0x8000);
             cam_txt_blit(base, stride, DET_W, DET_H, tx, ty + lh + 4, r2, DET_TXT_SCALE, rdrops ? 0xFFE0 : 0x83FF);
         } else if (sdm) {
-            (td_void)snprintf(r1, sizeof(r1), "SD %.1f/%.0fG", (double)sdf / 1024.0, (double)sdt / 1024.0);
+            int tlon = 0, tlcnt = 0, tlnxt = 0;
+            tl_evf_snap(&tlon, &tlcnt, &tlnxt);
+            if (tlon) {
+                (td_void)snprintf(r1, sizeof(r1), "TL #%d (%ds)", tlcnt, tlnxt);
+            } else {
+                (td_void)snprintf(r1, sizeof(r1), "SD %.1f/%.0fG", (double)sdf / 1024.0, (double)sdt / 1024.0);
+            }
             tx = DET_W - EVF_PAD - (int)strlen(r1) * cw;
             cam_txt_blit(base, stride, DET_W, DET_H, tx + 2, ty + 2, r1, DET_TXT_SCALE, 0x8000);
             cam_txt_blit(base, stride, DET_W, DET_H, tx, ty, r1, DET_TXT_SCALE, 0xFFFF);
@@ -9315,7 +10137,8 @@ static void cam_chn2_draw(void)
     stride = (int)ci.stride;
     (td_void)memset_s(base, (size_t)stride * ci.size.height, 0, (size_t)stride * ci.size.height);
 
-    cam_vis_blit(base, stride);      /* 先铺描边/斑马纹, 文字和框画在它上面 */
+    cam_vis_blit(base, stride);      /* 先铺假色/描边/斑马纹, 构图线与文字画在上面 */
+    cam_guide_draw(base, stride);    /* 构图辅助线 / 电影遮幅 */
 
     if (g_evf_en) { cam_evf_draw(base, stride); }   /* 直方图 + 拍摄参数 */
 
@@ -9644,7 +10467,7 @@ static void cam_npu_teardown(void)
     }
     g_npu_ready = 0;
     /* 通道不是 NPU 独有的了: 描边/斑马纹还要帧就留着(换模型时它俩只会断一下下) */
-    if (!g_peak_en && !g_zebra_en) { cam_vis_chn_stop(); }
+    if (!g_peak_en && !g_zebra_en && !g_fcolor_en) { cam_vis_chn_stop(); }
     (td_void)sample_common_svp_npu_destroy_work_buf(&g_npu_task);
     (td_void)sample_common_svp_npu_destroy_task_buf(&g_npu_task);
     (td_void)sample_common_svp_npu_destroy_output(&g_npu_task);
@@ -9998,13 +10821,14 @@ static void cam_vis_analyze(const ot_video_frame_info *f)
     /* 线程私有暂存区: 先算完再整块拷进共享掩膜, 持锁时间压到一次 memcpy */
     static unsigned char pk[VIS_MASK_BYTES];
     static unsigned char zb[VIS_MASK_BYTES];
+    static unsigned char fc[VIS_FC_BYTES];
     const ot_video_frame *v = &f->video_frame;
     const unsigned char *y;
     int w, h, sstride, r, c, gth, zth;
-    int peak = g_peak_en, zeb = g_zebra_en;
+    int peak = g_peak_en, zeb = g_zebra_en, fcol = g_fcolor_en;
     td_u64 t0;
 
-    if (g_npu_vb_virt == TD_NULL || (!peak && !zeb)) { return; }
+    if (g_npu_vb_virt == TD_NULL || (!peak && !zeb && !fcol)) { return; }
     w = (int)v->width; h = (int)v->height; sstride = (int)v->stride[0];
     if (w > VIS_MASK_W) { w = VIS_MASK_W; }
     if (h > VIS_MASK_H) { h = VIS_MASK_H; }
@@ -10012,8 +10836,9 @@ static void cam_vis_analyze(const ot_video_frame_info *f)
     y = (const unsigned char *)g_npu_vb_virt + (v->phys_addr[0] - g_npu_vb_pool.pool_phy_addr);
 
     t0 = sample_common_svp_npu_get_timestamp();
-    (td_void)memset_s(pk, sizeof(pk), 0, sizeof(pk));
-    (td_void)memset_s(zb, sizeof(zb), 0, sizeof(zb));
+    if (peak) { (td_void)memset_s(pk, sizeof(pk), 0, sizeof(pk)); }
+    if (zeb)  { (td_void)memset_s(zb, sizeof(zb), 0, sizeof(zb)); }
+    if (fcol) { (td_void)memset_s(fc, sizeof(fc), 0, sizeof(fc)); }
     /* 灵敏度 1..100 -> 梯度门槛 80..4 (调高灵敏度 = 门槛降低 = 描得更多) */
     gth = 4 + (100 - g_peak_th) * 76 / 100;
     zth = g_zebra_th;
@@ -10023,9 +10848,21 @@ static void cam_vis_analyze(const ot_video_frame_info *f)
         const unsigned char *pd = p + sstride;
         unsigned char *pkr = pk + (size_t)r * VIS_MASK_STRIDE;
         unsigned char *zbr = zb + (size_t)r * VIS_MASK_STRIDE;
+        unsigned char *fcr = fc + (size_t)r * VIS_FC_STRIDE;
         for (c = 1; c < w - 1; c++) {
+            unsigned char luma = p[c];
             unsigned char bit = (unsigned char)(0x80 >> (c & 7));
-            if (zeb && p[c] >= zth && ((((c + r) >> 3) & 1) == 0)) {
+            if (fcol) {
+                unsigned char z = 0;
+                if (luma <= 15) { z = 1; }         /* 死黑 0-6% 紫 */
+                else if (luma <= 42) { z = 2; }    /* 暗部 6-16% 蓝 */
+                else if (luma >= 100 && luma <= 124) { z = 3; } /* 中灰 39-49% 绿 */
+                else if (luma >= 125 && luma <= 155) { z = 4; } /* 肤色 49-61% 粉 */
+                else if (luma >= 200 && luma <= 234) { z = 5; } /* 高光 78-92% 黄 */
+                else if (luma >= 235) { z = 6; }   /* 过曝 >92% 红 */
+                if (z) { fcr[c >> 1] |= (c & 1) ? z : (unsigned char)(z << 4); }
+            }
+            if (zeb && luma >= zth && ((((c + r) >> 3) & 1) == 0)) {
                 zbr[c >> 3] |= bit;                    /* 8 像素宽的 45° 斜纹 */
             }
             if (peak) {
@@ -10038,8 +10875,9 @@ static void cam_vis_analyze(const ot_video_frame_info *f)
         }
     }
     pthread_mutex_lock(&g_vis_lock);
-    (td_void)memcpy_s(g_peak_mask, sizeof(g_peak_mask), pk, sizeof(pk));
-    (td_void)memcpy_s(g_zebra_mask, sizeof(g_zebra_mask), zb, sizeof(zb));
+    if (peak) { (td_void)memcpy_s(g_peak_mask, sizeof(g_peak_mask), pk, sizeof(pk)); }
+    if (zeb)  { (td_void)memcpy_s(g_zebra_mask, sizeof(g_zebra_mask), zb, sizeof(zb)); }
+    if (fcol) { (td_void)memcpy_s(g_fc_map, sizeof(g_fc_map), fc, sizeof(fc)); }
     g_vis_mw = w; g_vis_mh = h;
     pthread_mutex_unlock(&g_vis_lock);
     g_vis_ms = (int)(sample_common_svp_npu_get_timestamp() - t0);
@@ -10048,7 +10886,7 @@ static void cam_vis_analyze(const ot_video_frame_info *f)
 /* 这一路帧的消费者: 检测 / 描边 / 斑马纹, 有一个要就得取帧 */
 static int cam_vis_want(void)
 {
-    return (g_npu_en && g_npu_ready) || g_peak_en || g_zebra_en;
+    return (g_npu_en && g_npu_ready) || g_peak_en || g_zebra_en || g_fcolor_en;
 }
 
 /* 视觉线程: 取扩展通道帧 -> (限速) 算描边/斑马纹 -> (每N帧) 补边喂 NPU 推理 -> 解析.
@@ -10083,7 +10921,7 @@ static void *cam_npu_thread(void *arg)
         fno++;
         do_npu = (g_npu_en && g_npu_ready && (fno % g_npu_interval) == 0);
         now = sample_common_svp_npu_get_timestamp();
-        do_vis = (g_peak_en || g_zebra_en) && (now - last_vis >= VIS_PERIOD_MS);
+        do_vis = (g_peak_en || g_zebra_en || g_fcolor_en) && (now - last_vis >= VIS_PERIOD_MS);
         if (do_vis) { last_vis = now; }
         if (g_npu_vb_virt != TD_NULL && do_vis) { cam_vis_analyze(&frame); }
         if (g_npu_vb_virt != TD_NULL && do_npu) {
@@ -10144,7 +10982,7 @@ static void cam_npu_start(void)
 {
     if (cam_npu_init() != 0) {
         printf("[npu] init failed -> detection disabled (camera unaffected)\n");
-        if (g_peak_en || g_zebra_en) { cam_vis_start(); }
+        if (g_peak_en || g_zebra_en || g_fcolor_en) { cam_vis_start(); }
         return;
     }
     if (cam_vis_chn_start(g_npu_cw, g_npu_ch) != 0) {
@@ -10187,10 +11025,10 @@ static void cam_npu_switch(const char *name)
 /* GET /peak -> 取景辅助(峰值描边 + 斑马纹)状态. w/h = 掩膜实际算的分辨率 */
 static void cam_http_peak(int fd)
 {
-    char j[192];
+    char j[256];
     int n = snprintf(j, sizeof(j),
-        "{\"peak\":%d,\"th\":%d,\"color\":%d,\"zebra\":%d,\"zth\":%d,\"ms\":%d,\"w\":%d,\"h\":%d}",
-        g_peak_en, g_peak_th, g_peak_color, g_zebra_en, g_zebra_th, g_vis_ms, g_vis_mw, g_vis_mh);
+        "{\"peak\":%d,\"th\":%d,\"color\":%d,\"zebra\":%d,\"zth\":%d,\"fcolor\":%d,\"guide\":%d,\"ms\":%d,\"w\":%d,\"h\":%d}",
+        g_peak_en, g_peak_th, g_peak_color, g_zebra_en, g_zebra_th, g_fcolor_en, g_guide_mode, g_vis_ms, g_vis_mw, g_vis_mh);
     cam_http_body(fd, "application/json", j, n);
 }
 
@@ -10236,8 +11074,22 @@ static void cam_http_setpeak(int fd, const char *req)
         pthread_mutex_unlock(&g_cfg_lock);
         changed = 1;
     }
+    if (cam_qparam(req, "fcolor", v, sizeof(v))) {
+        pthread_mutex_lock(&g_cfg_lock);
+        g_fcolor_en = atoi(v) ? 1 : 0;
+        pthread_mutex_unlock(&g_cfg_lock);
+        changed = 1;
+    }
+    if (cam_qparam(req, "guide", v, sizeof(v))) {
+        int gm = atoi(v);
+        if (gm < 0 || gm > 4) { gm = 0; }
+        pthread_mutex_lock(&g_cfg_lock);
+        g_guide_mode = gm;
+        pthread_mutex_unlock(&g_cfg_lock);
+        changed = 1;
+    }
     if (changed) { cam_cfg_save(); }
-    if (g_peak_en || g_zebra_en) {          /* 两个函数都是幂等的, 已经起来了就直接返回 */
+    if (g_peak_en || g_zebra_en || g_fcolor_en) { /* 两个函数都是幂等的, 已经起来了就直接返回 */
         if (g_vis_chn_w == 0) { cam_vis_start(); } else { cam_vis_thread_start(); }
     } else {                                 /* 都关了: 掩膜作废, 免得下次开的瞬间闪一帧旧的 */
         pthread_mutex_lock(&g_vis_lock);
@@ -10565,7 +11417,7 @@ static td_s32 sample_venc_web(td_void)
     /* NPU 目标检测 (YOLOv8): 所有通道已就绪, 建扩展通道 + 起推理线程. 受 g_npu_en 控制. 非致命. */
     if (g_npu_en) { cam_npu_start(); }
     /* 检测关着但存了"峰值描边/斑马纹": 也得把扩展通道和视觉线程起来 */
-    if (!g_npu_ready && (g_peak_en || g_zebra_en)) { cam_vis_start(); }
+    if (!g_npu_ready && (g_peak_en || g_zebra_en || g_fcolor_en)) { cam_vis_start(); }
 
 /* web server :8080 in this thread */
     listen_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
