@@ -3468,7 +3468,7 @@ static const char g_web_html[] =
 "      <div class=\"sw\"><input type=\"checkbox\" id=\"rec_loop\" onchange=\"sdSet()\"><label for=\"rec_loop\">卡快满时自动删除最旧的录像（循环录像）</label></div>"
 "      <div class=\"sw\"><input type=\"checkbox\" id=\"rec_auto\" onchange=\"sdSet()\"><label for=\"rec_auto\">开机或插卡后自动开始录像</label></div>"
 "      <div class=\"msg\" id=\"recmsg\"></div>"
-"      <small style=\"color:var(--mut)\">录像按段存成 MP4，每段单独一个文件。断电或拔卡时只有正在录的那一段会损坏，之前的段不受影响。</small>"
+"      <small style=\"color:var(--mut)\">录像采用分段 fMP4，每 2 秒自动落盘；即使突然断电也最多损失最后约 2 秒，之前画面直接可播。</small>"
 "    </div>"
 "    <div class=\"card\"><h4>卡上的文件 <span id=\"sd_cnt\" style=\"color:var(--mut);font-size:12px\"></span></h4>"
 "      <table class=\"regt\"><thead><tr><th>文件</th><th>大小</th><th>时间</th><th>操作</th></tr></thead>"
@@ -3482,6 +3482,17 @@ static const char g_web_html[] =
 "      <div class=\"btnrow\" style=\"margin-top:12px\"><button class=\"btn g\" onclick=\"syncNow()\">同步为本机时间</button></div>"
 "      <div class=\"fld\" style=\"margin-top:14px\"><label>或手动设置</label><input type=\"datetime-local\" id=\"dtman\" step=\"1\"></div>"
 "      <div class=\"btnrow\"><button class=\"btn\" onclick=\"setManual()\">应用手动时间</button></div>"
+"      <div class=\"fld\" style=\"margin-top:14px\"><label>时区 (POSIX TZ，用于 OSD 与照片 EXIF；MP4 内部时间保持 UTC)</label>"
+"        <select id=\"tzsel\" onchange=\"if(this.value!=='_')$('tzinp').value=this.value\">"
+"          <option value=\"_\">-- 常用预设 --</option>"
+"          <option value=\"\">UTC (默认)</option>"
+"          <option value=\"GMT0IST,M3.5.0/1,M10.5.0\">爱尔兰 (GMT0IST, 夏令时)</option>"
+"          <option value=\"CST-8\">北京 / 上海 (CST-8)</option>"
+"          <option value=\"JST-9\">东京 (JST-9)</option>"
+"          <option value=\"EST5EDT,M3.2.0,M11.1.0\">美东 (EST5EDT)</option>"
+"        </select>"
+"        <input type=\"text\" id=\"tzinp\" placeholder=\"留空=UTC，如 GMT0IST,M3.5.0/1,M10.5.0\" style=\"margin-top:6px\"></div>"
+"      <div class=\"btnrow\"><button class=\"btn\" onclick=\"saveTz()\">保存时区</button></div>"
 "      <div class=\"msg\" id=\"timemsg\"></div>"
 "    </div>"
 "  </section>"
@@ -3700,7 +3711,8 @@ static const char g_web_html[] =
 "  .then(function(r){return r.text()}).then(function(t){msg('recmsg',t)})}"
 "/* time */"
 "function pad(n){return(n<10?'0':'')+n}"
-"function pollTime(){fetch('/gettime').then(function(r){return r.json()}).then(function(j){$('devtime').innerText=j.t})}"
+"function pollTime(){fetch('/gettime').then(function(r){return r.json()}).then(function(j){$('devtime').innerText=j.t+(j.tz?' ('+j.tz+')':' (UTC)');if(document.activeElement!==$('tzinp'))$('tzinp').value=j.tz||''})}"
+"function saveTz(){fetch('/settime?tz='+encodeURIComponent($('tzinp').value.trim())).then(function(r){return r.text()}).then(function(t){msg('timemsg',t);pollTime()})}"
 "function syncNow(){fetch('/settime?epoch='+Math.floor(Date.now()/1000)).then(function(r){return r.text()}).then(function(t){msg('timemsg',t);pollTime()})}"
 "function setManual(){var v=$('dtman').value;if(!v){msg('timemsg','请先选择时间');return}"
 "  var e=Math.floor(new Date(v).getTime()/1000);fetch('/settime?epoch='+e).then(function(r){return r.text()}).then(function(t){msg('timemsg',t);pollTime()})}"
@@ -3905,6 +3917,7 @@ static const char g_web_html[] =
 #include <fcntl.h>
 #include <linux/i2c.h>
 #include <linux/i2c-dev.h>
+#include <linux/watchdog.h>
 #include <sys/mman.h>
 #include "ot_common_region.h"
 #include "ss_mpi_region.h"
@@ -3937,6 +3950,7 @@ static volatile int g_scr_running = 0;
 static int  g_osd_en = 1;
 static int  g_osd_gps_en = 0;      /* OSD 第二行显示 GPS 坐标 (对焦叠加开着时让给对焦值) */
 static int  g_gps_time_en = 1;     /* GPS 定位后用它对系统时钟 */
+static char g_cam_tz[64] = "";     /* POSIX 时区字符串, 空=UTC (如 GMT0IST,M3.5.0/1,M10.5.0) */
 static int  g_osd_ready = 0;       /* region 创建+attach 成功 */
 /* 对焦助手 (ISP AF 统计焦点值). g_af_ok = AF 统计已启用 */
 static int  g_af_ok = 0;
@@ -4027,7 +4041,7 @@ static void cam_cfg_save(void)
                "wb_manual=%d\nwb_temp=%d\nwb_shift=%d\nwb_rgain=%d\nwb_bgain=%d\nevf_en=%d\n"
                "rec_sid=%d\nrec_seg=%d\nrec_loop=%d\nrec_auto=%d\n"
                "scr_type=%d\nscr_rst=%d\nscr_bl=%d\nscr_rot=%d\nscr_init=%d\nimg_flip=%d\nvenc_rc=%d\nvenc_mbps=%d\n"
-               "osd_gps=%d\ngps_time=%d\n",
+               "osd_gps=%d\ngps_time=%d\ntz=%s\n",
         g_cam_user, g_cam_pass, g_rtsp_auth_en, g_net_ip, g_net_mask, g_net_gw,
         g_isp_luma, g_isp_contr, g_isp_satu, g_isp_hue,
         g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_osd_en, g_osd_focus_en, g_focus_spot,
@@ -4037,7 +4051,7 @@ static void cam_cfg_save(void)
         g_wb_manual, g_wb_temp, g_wb_shift, g_wb_rgain, g_wb_bgain, g_evf_en,
         g_rec_sid, g_rec_seg, g_rec_loop, g_rec_auto,
         g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_img_flip, g_venc_rc, g_venc_mbps,
-        g_osd_gps_en, g_gps_time_en);
+        g_osd_gps_en, g_gps_time_en, g_cam_tz);
         /* 注意: g_zoom* 是**故意不存**的 —— 放大对焦是临时取景动作, 见其定义处的说明 */
     pthread_mutex_unlock(&g_cfg_lock);
     fclose(f);
@@ -4114,9 +4128,20 @@ static void cam_cfg_load(void)
         else if (!strncmp(line, "venc_mbps=", 10)) { g_venc_mbps = cam_venc_clamp_mbps(atoi(line + 10)); }
         else if (!strncmp(line, "osd_gps=", 8)) { g_osd_gps_en = atoi(line + 8) ? 1 : 0; }
         else if (!strncmp(line, "gps_time=", 9)) { g_gps_time_en = atoi(line + 9) ? 1 : 0; }
+        else if (!strncmp(line, "tz=", 3)) { snprintf(g_cam_tz, sizeof(g_cam_tz), "%s", line + 3); }
     }
     pthread_mutex_unlock(&g_cfg_lock);
     fclose(f);
+}
+
+static void cam_tz_apply(void)
+{
+    char tz[64];
+    pthread_mutex_lock(&g_cfg_lock);
+    snprintf(tz, sizeof(tz), "%s", g_cam_tz);
+    pthread_mutex_unlock(&g_cfg_lock);
+    if (tz[0]) { setenv("TZ", tz, 1); } else { unsetenv("TZ"); }
+    tzset();
 }
 
 /* apply saved static IP (called at startup after cfg load, and on /setnet) */
@@ -5312,18 +5337,74 @@ static void cam_get_ip(char *out, int cap)
 }
 
 /* 1 Hz sampler -> fps + kbit/s per stream */
+/* ===================== 硬件看门狗 (/dev/watchdog, ot_wdt.ko) ===================== */
+static int g_wdt_fd = -1;
+static pthread_mutex_t g_wdt_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void cam_wdt_init(int timeout_s)
+{
+    int fd;
+    pthread_mutex_lock(&g_wdt_lock);
+    if (g_wdt_fd >= 0) { pthread_mutex_unlock(&g_wdt_lock); return; }
+    fd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        printf("[wdt] /dev/watchdog 不可用 (%s), 跳过硬件看门狗\n", strerror(errno));
+        pthread_mutex_unlock(&g_wdt_lock);
+        return;
+    }
+    (void)ioctl(fd, WDIOC_SETTIMEOUT, &timeout_s);
+    (void)ioctl(fd, WDIOC_KEEPALIVE, 0);
+    g_wdt_fd = fd;
+    printf("[wdt] 硬件看门狗已启用 (超时 %d 秒)\n", timeout_s);
+    pthread_mutex_unlock(&g_wdt_lock);
+}
+
+static void cam_wdt_kick(void)
+{
+    pthread_mutex_lock(&g_wdt_lock);
+    if (g_wdt_fd >= 0) { (void)ioctl(g_wdt_fd, WDIOC_KEEPALIVE, 0); }
+    pthread_mutex_unlock(&g_wdt_lock);
+}
+
+static void cam_wdt_stop(void)
+{
+    pthread_mutex_lock(&g_wdt_lock);
+    if (g_wdt_fd >= 0) {
+        int opt = WDIOS_DISABLECARD;
+        (void)write(g_wdt_fd, "V", 1);
+        (void)ioctl(g_wdt_fd, WDIOC_SETOPTIONS, &opt);
+        close(g_wdt_fd);
+        g_wdt_fd = -1;
+        printf("[wdt] 硬件看门狗已安全关闭\n");
+    }
+    pthread_mutex_unlock(&g_wdt_lock);
+}
+
 static void *cam_stats_thread(void *arg)
 {
     unsigned long pf[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
+    int stale_sec = 0;
     ot_unused(arg);
     while (g_sample_venc_exit == TD_FALSE) {
-        int i;
-        usleep(1000000);
+        int i, tk;
+        for (tk = 0; tk < 5 && g_sample_venc_exit == TD_FALSE; tk++) { usleep(200000); }
+        if (g_sample_venc_exit != TD_FALSE) { break; }
         for (i = 0; i < 3; i++) {
             unsigned long f = g_enc_frames[i], b = g_enc_bytes[i];
             g_enc_fps[i]  = (double)(f - pf[i]);
             g_enc_kbps[i] = (double)(b - pb[i]) * 8.0 / 1000.0;
             pf[i] = f; pb[i] = b;
+        }
+        /* 仅当主码流或预览通道仍在产帧时喂狗; 若 ISP/VENC 卡死超 15 秒则停喂让硬件复位 */
+        if (g_enc_fps[0] > 0.0 || g_enc_fps[2] > 0.0) {
+            stale_sec = 0;
+            cam_wdt_kick();
+        } else {
+            stale_sec++;
+            if (stale_sec < 15) { cam_wdt_kick(); }
+            else if (stale_sec == 15 && g_wdt_fd >= 0) {
+                printf("[wdt] 编码通道连续 15 秒无新帧, 停止喂狗等待看门狗复位\n");
+            }
         }
     }
     return TD_NULL;
@@ -5526,25 +5607,47 @@ static void cam_http_setgps(int fd, const char *req)
 static void cam_http_gettime(int fd)
 {
     time_t t = time(TD_NULL);
-    struct tm tm; char b[64], j[128];
+    struct tm tm; char b[64], tz[64], j[224];
+    pthread_mutex_lock(&g_cfg_lock);
+    snprintf(tz, sizeof(tz), "%s", g_cam_tz);
+    pthread_mutex_unlock(&g_cfg_lock);
     localtime_r(&t, &tm);
     strftime(b, sizeof(b), "%Y-%m-%d %H:%M:%S", &tm);
-    int n = snprintf(j, sizeof(j), "{\"t\":\"%s\",\"epoch\":%ld}", b, (long)t);
+    int n = snprintf(j, sizeof(j), "{\"t\":\"%s\",\"epoch\":%ld,\"tz\":\"%s\"}", b, (long)t, tz);
     cam_http_body(fd, "application/json", j, n);
 }
 
 static void cam_http_settime(int fd, const char *req)
 {
-    char e[24];
+    char e[24], tz[64];
+    int did = 0;
+    if (cam_qparam(req, "tz", tz, sizeof(tz))) {
+        /* 仅允许安全 POSIX TZ 字符, 防止配置注入 */
+        int k;
+        for (k = 0; tz[k]; k++) {
+            char c = tz[k];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '+' || c == '-' || c == ':' || c == ',' || c == '.' || c == '/' || c == '<' || c == '>')) {
+                tz[k] = ' '; break;
+            }
+        }
+        pthread_mutex_lock(&g_cfg_lock);
+        snprintf(g_cam_tz, sizeof(g_cam_tz), "%s", tz);
+        pthread_mutex_unlock(&g_cfg_lock);
+        cam_tz_apply();
+        cam_cfg_save();
+        did = 1;
+    }
     if (cam_qparam(req, "epoch", e, sizeof(e)) && e[0]) {
         struct timeval tv;
         tv.tv_sec = (time_t)strtoll(e, TD_NULL, 10);
         tv.tv_usec = 0;
-        if (settimeofday(&tv, TD_NULL) == 0) { cam_http_text(fd, "\xe6\x97\xb6\xe9\x97\xb4\xe5\xb7\xb2\xe6\x9b\xb4\xe6\x96\xb0"); }
-        else { cam_http_text(fd, "\xe8\xae\xbe\xe7\xbd\xae\xe5\xa4\xb1\xe8\xb4\xa5\xef\xbc\x88\xe9\x9c\x80 root\xef\xbc\x89"); }
-    } else {
-        cam_http_text(fd, "bad epoch");
+        if (settimeofday(&tv, TD_NULL) == 0) { cam_http_text(fd, "时间已更新"); }
+        else { cam_http_text(fd, "设置失败（需 root）"); }
+        return;
     }
+    if (did) { cam_http_text(fd, g_cam_tz[0] ? "时区已保存并生效" : "已切换回 UTC"); return; }
+    cam_http_text(fd, "bad epoch");
 }
 
 static void cam_http_getrtsp(int fd)
@@ -6088,6 +6191,179 @@ static void *web_reader4k_thread(void *arg)
     return TD_NULL;
 }
 
+/* ===================== JPEG EXIF APP1 生成 (时间 / 曝光 / GPS) ===================== */
+static void ex_w16(unsigned char *p, unsigned int v) { p[0] = (unsigned char)(v >> 8); p[1] = (unsigned char)v; }
+static void ex_w32(unsigned char *p, unsigned int v)
+{
+    p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);  p[3] = (unsigned char)v;
+}
+static void ex_deg_dms(double deg, unsigned int *d, unsigned int *m, unsigned int *s10k)
+{
+    double a = fabs(deg), rem;
+    *d = (unsigned int)a;
+    rem = (a - (double)*d) * 60.0;
+    *m = (unsigned int)rem;
+    rem = (rem - (double)*m) * 60.0;
+    *s10k = (unsigned int)(rem * 10000.0 + 0.5);
+    if (*s10k >= 600000U) { *s10k = 599999U; }
+}
+
+/* 构造完整 JPEG APP1 (FF E1 len "Exif\0\0" TIFF...) 段, 返回字节数 (0=失败) */
+static size_t cam_jpeg_build_exif(unsigned char *out, size_t cap)
+{
+    cam_exp_now exp;
+    double lat = 0, lon = 0, alt = 0;
+    int has_gps = gps_fix_now(&lat, &lon, &alt);
+    time_t now = time(TD_NULL);
+    int has_time = (now > 1700000000);
+    char dt[20] = "1970:01:01 00:00:00";
+    const char make[] = "TianYuan";
+    const char model[] = "IMX678-DV500";
+    size_t t0 = 10; /* TIFF 头起始位置 ("MM\0*...") */
+    size_t p, data_p;
+    unsigned int n_ifd0, n_exif, ex_ptr_pos, gps_ptr_pos = 0;
+
+    if (cap < 512) { return 0; }
+    memset(out, 0, 512);
+    cam_exp_read(&exp);
+    if (has_time) {
+        struct tm lt;
+        localtime_r(&now, &lt);
+        strftime(dt, sizeof(dt), "%Y:%m:%d %H:%M:%S", &lt);
+    }
+
+    /* APP1 + Exif\0\0 + TIFF Big-Endian header */
+    out[0] = 0xFF; out[1] = 0xE1;
+    memcpy(out + 4, "Exif\0\0", 6);
+    out[t0 + 0] = 'M'; out[t0 + 1] = 'M';
+    ex_w16(out + t0 + 2, 42);
+    ex_w32(out + t0 + 4, 8); /* IFD0 offset = 8 */
+
+    /* ---- IFD0 (标签按升序) ---- */
+    n_ifd0 = 3 + (has_time ? 1 : 0) + (has_gps ? 1 : 0);
+    p = t0 + 8;
+    ex_w16(out + p, n_ifd0); p += 2;
+    data_p = p + (size_t)n_ifd0 * 12 + 4;
+
+    /* 0x010F Make */
+    ex_w16(out + p, 0x010F); ex_w16(out + p + 2, 2); ex_w32(out + p + 4, (unsigned int)sizeof(make));
+    ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+    memcpy(out + data_p, make, sizeof(make)); data_p += sizeof(make);
+    if (data_p & 1) { data_p++; }
+
+    /* 0x0110 Model */
+    ex_w16(out + p, 0x0110); ex_w16(out + p + 2, 2); ex_w32(out + p + 4, (unsigned int)sizeof(model));
+    ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+    memcpy(out + data_p, model, sizeof(model)); data_p += sizeof(model);
+    if (data_p & 1) { data_p++; }
+
+    /* 0x0132 DateTime */
+    if (has_time) {
+        ex_w16(out + p, 0x0132); ex_w16(out + p + 2, 2); ex_w32(out + p + 4, 20);
+        ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+        memcpy(out + data_p, dt, 20); data_p += 20;
+    }
+
+    /* 0x8769 ExifIFDPointer (稍后回填) */
+    ex_w16(out + p, 0x8769); ex_w16(out + p + 2, 4); ex_w32(out + p + 4, 1);
+    ex_ptr_pos = (unsigned int)(p + 8); p += 12;
+
+    /* 0x8825 GPSInfoIFDPointer (稍后回填) */
+    if (has_gps) {
+        ex_w16(out + p, 0x8825); ex_w16(out + p + 2, 4); ex_w32(out + p + 4, 1);
+        gps_ptr_pos = (unsigned int)(p + 8); p += 12;
+    }
+    ex_w32(out + p, 0); /* next IFD = 0 */
+
+    /* ---- Exif SubIFD ---- */
+    if (data_p & 1) { data_p++; }
+    ex_w32(out + ex_ptr_pos, (unsigned int)(data_p - t0));
+    p = data_p;
+    n_exif = 1 + (exp.us > 0 ? 1 : 0) + (exp.iso > 0 ? 1 : 0) + (has_time ? 1 : 0);
+    ex_w16(out + p, n_exif); p += 2;
+    data_p = p + (size_t)n_exif * 12 + 4;
+
+    if (exp.us > 0) {
+        /* 0x829A ExposureTime (RATIONAL: us / 1000000) */
+        ex_w16(out + p, 0x829A); ex_w16(out + p + 2, 5); ex_w32(out + p + 4, 1);
+        ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+        ex_w32(out + data_p, (unsigned int)exp.us); ex_w32(out + data_p + 4, 1000000U); data_p += 8;
+    }
+    if (exp.iso > 0) {
+        /* 0x8827 ISOSpeedRatings (SHORT inline, Big-Endian 高 2 字节) */
+        unsigned int iso = (exp.iso > 65535) ? 65535U : (unsigned int)exp.iso;
+        ex_w16(out + p, 0x8827); ex_w16(out + p + 2, 3); ex_w32(out + p + 4, 1);
+        ex_w16(out + p + 8, iso); p += 12;
+    }
+    /* 0x9000 ExifVersion = "0230" */
+    ex_w16(out + p, 0x9000); ex_w16(out + p + 2, 7); ex_w32(out + p + 4, 4);
+    memcpy(out + p + 8, "0230", 4); p += 12;
+    if (has_time) {
+        /* 0x9003 DateTimeOriginal */
+        ex_w16(out + p, 0x9003); ex_w16(out + p + 2, 2); ex_w32(out + p + 4, 20);
+        ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+        memcpy(out + data_p, dt, 20); data_p += 20;
+    }
+    ex_w32(out + p, 0);
+
+    /* ---- GPS SubIFD ---- */
+    if (has_gps) {
+        unsigned int d, m, s10k;
+        if (data_p & 1) { data_p++; }
+        ex_w32(out + gps_ptr_pos, (unsigned int)(data_p - t0));
+        p = data_p;
+        ex_w16(out + p, 7); p += 2;
+        data_p = p + 7 * 12 + 4;
+
+        /* 0x0000 GPSVersionID = 2.3.0.0 */
+        ex_w16(out + p, 0x0000); ex_w16(out + p + 2, 1); ex_w32(out + p + 4, 4);
+        out[p + 8] = 2; out[p + 9] = 3; out[p + 10] = 0; out[p + 11] = 0; p += 12;
+
+        /* 0x0001 GPSLatitudeRef */
+        ex_w16(out + p, 0x0001); ex_w16(out + p + 2, 2); ex_w32(out + p + 4, 2);
+        out[p + 8] = (lat < 0) ? 'S' : 'N'; p += 12;
+
+        /* 0x0002 GPSLatitude (3 RATIONALs) */
+        ex_deg_dms(lat, &d, &m, &s10k);
+        ex_w16(out + p, 0x0002); ex_w16(out + p + 2, 5); ex_w32(out + p + 4, 3);
+        ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+        ex_w32(out + data_p + 0, d);    ex_w32(out + data_p + 4, 1);
+        ex_w32(out + data_p + 8, m);    ex_w32(out + data_p + 12, 1);
+        ex_w32(out + data_p + 16, s10k); ex_w32(out + data_p + 20, 10000U);
+        data_p += 24;
+
+        /* 0x0003 GPSLongitudeRef */
+        ex_w16(out + p, 0x0003); ex_w16(out + p + 2, 2); ex_w32(out + p + 4, 2);
+        out[p + 8] = (lon < 0) ? 'W' : 'E'; p += 12;
+
+        /* 0x0004 GPSLongitude (3 RATIONALs) */
+        ex_deg_dms(lon, &d, &m, &s10k);
+        ex_w16(out + p, 0x0004); ex_w16(out + p + 2, 5); ex_w32(out + p + 4, 3);
+        ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+        ex_w32(out + data_p + 0, d);    ex_w32(out + data_p + 4, 1);
+        ex_w32(out + data_p + 8, m);    ex_w32(out + data_p + 12, 1);
+        ex_w32(out + data_p + 16, s10k); ex_w32(out + data_p + 20, 10000U);
+        data_p += 24;
+
+        /* 0x0005 GPSAltitudeRef */
+        ex_w16(out + p, 0x0005); ex_w16(out + p + 2, 1); ex_w32(out + p + 4, 1);
+        out[p + 8] = (alt < 0.0) ? 1 : 0; p += 12;
+
+        /* 0x0006 GPSAltitude (RATIONAL: |alt|*10 / 10) */
+        ex_w16(out + p, 0x0006); ex_w16(out + p + 2, 5); ex_w32(out + p + 4, 1);
+        ex_w32(out + p + 8, (unsigned int)(data_p - t0)); p += 12;
+        ex_w32(out + data_p, (unsigned int)(fabs(alt) * 10.0 + 0.5)); ex_w32(out + data_p + 4, 10U);
+        data_p += 8;
+
+        ex_w32(out + p, 0);
+    }
+
+    if (data_p > cap || data_p <= 2) { return 0; }
+    ex_w16(out + 2, (unsigned int)(data_p - 2)); /* APP1 length 不含 FF E1 */
+    return data_p;
+}
+
 static int web_write_all(int fd, const void *buf, size_t n)
 {
     const unsigned char *p = (const unsigned char *)buf;
@@ -6125,14 +6401,28 @@ static void web_http_snap4k(int fd, int as_download)
         (void)web_write_all(fd, e, strlen(e));
         return;
     }
-    if (as_download) {
-        hn = snprintf(hdr, sizeof(hdr),
-            "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Disposition: attachment; filename=\"imx678_4k.jpg\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len);
-    } else {
-        hn = snprintf(hdr, sizeof(hdr),
-            "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len);
+    {
+        unsigned char ex[512];
+        size_t exlen = (as_download && len >= 2 && sbuf[0] == 0xFF && sbuf[1] == 0xD8)
+                       ? cam_jpeg_build_exif(ex, sizeof(ex)) : 0;
+        if (as_download) {
+            hn = snprintf(hdr, sizeof(hdr),
+                "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Disposition: attachment; filename=\"imx678_4k.jpg\"\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                (size_t)len + exlen);
+        } else {
+            hn = snprintf(hdr, sizeof(hdr),
+                "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len);
+        }
+        if (web_write_all(fd, hdr, (size_t)hn) == 0) {
+            if (exlen > 0) {
+                if (web_write_all(fd, sbuf, 2) == 0 && web_write_all(fd, ex, exlen) == 0) {
+                    (void)web_write_all(fd, sbuf + 2, (size_t)len - 2);
+                }
+            } else {
+                (void)web_write_all(fd, sbuf, (size_t)len);
+            }
+        }
     }
-    if (web_write_all(fd, hdr, (size_t)hn) == 0) { (void)web_write_all(fd, sbuf, (size_t)len); }
     free(sbuf);
 }
 
@@ -6343,7 +6633,7 @@ static void *web_client_thread(void *arg)
                 cam_http_setvenc(fd, req);
             } else if (strstr(req, "GET /gettime") != TD_NULL) {
                 cam_http_gettime(fd);
-            } else if (strstr(req, "GET /settime") != TD_NULL) {
+            } else if (strstr(req, "GET /settime") != TD_NULL || strstr(req, "GET /settz") != TD_NULL) {
                 cam_http_settime(fd, req);
             } else if (strstr(req, "GET /getrtsp") != TD_NULL) {
                 cam_http_getrtsp(fd);
@@ -7133,13 +7423,25 @@ static void sd_save_photo_locked(char *out, int cap)
     snprintf(path, sizeof(path), SD_DIR "/%s", name);
     f = fopen(path, "wb");
     if (f == TD_NULL) { snprintf(out, cap, "写卡失败: %s", strerror(errno)); return; }
-    if (fwrite(buf, 1, len, f) != (size_t)len) {
-        fclose(f); unlink(path);
-        snprintf(out, cap, "写卡失败(卡满?)");
-        return;
+    {
+        unsigned char ex[512];
+        size_t exlen = (len >= 2 && buf[0] == 0xFF && buf[1] == 0xD8) ? cam_jpeg_build_exif(ex, sizeof(ex)) : 0;
+        int wr_ok;
+        if (exlen > 0) {
+            wr_ok = (fwrite(buf, 1, 2, f) == 2 &&
+                     fwrite(ex, 1, exlen, f) == exlen &&
+                     fwrite(buf + 2, 1, (size_t)len - 2, f) == (size_t)len - 2);
+        } else {
+            wr_ok = (fwrite(buf, 1, (size_t)len, f) == (size_t)len);
+        }
+        if (!wr_ok) {
+            fclose(f); unlink(path);
+            snprintf(out, cap, "写卡失败(卡满?)");
+            return;
+        }
+        fflush(f); fsync(fileno(f)); fclose(f);
+        snprintf(out, cap, "已保存 %s (%s, %d KB)", name, is4k ? "4K" : "720p", (int)((size_t)len + exlen) / 1024);
     }
-    fflush(f); fsync(fileno(f)); fclose(f);
-    snprintf(out, cap, "已保存 %s (%s, %d KB)", name, is4k ? "4K" : "720p", len / 1024);
 }
 
 static void sd_save_photo(char *out, int cap)
@@ -7195,23 +7497,30 @@ static void mb_matrix(mp4_buf *b)
     for (i = 0; i < 9; i++) { mb_u32(b, m[i]); }
 }
 
+#define REC_FRAG_MAX_BYTES (6 * 1024 * 1024)  /* 单片最大 6MB, 控住内存峰值同时每 ~0.5-2s 落盘一次 */
+#define REC_FRAG_MAX_FRAMES 90
+
 typedef struct {
     FILE *f;
     char name[24];
     int sid;                    /* 0 = H.265, 1 = H.264 (和 g_rtsp_codec 对应) */
     int hevc;
     int w, h;
-    long long mdat_pos;         /* mdat 盒子头的文件位置 */
-    long long off;              /* 下一个字节写到哪 */
-    unsigned int n, cap;
-    unsigned int *sz;
-    unsigned int *pos;
-    unsigned char *key;
-    unsigned long long *pts;
+    int init_written;           /* ftyp+moov(含 mvex) 是否已落盘 */
+    unsigned int seq;           /* moof 序号 (从 1 起) */
+    unsigned long long base_dts;/* 累计 90kHz 解码时间戳 (写进 tfdt) */
+    unsigned int last_dur;      /* 上一帧时长(90kHz), 默认 3000 (30fps) */
+    unsigned int total_frames;  /* 整个文件累计写入帧数 */
+    long long off;              /* 已落盘总字节数 */
+    mp4_buf fdata;              /* 当前 fragment 攒着的 [4B len][NAL] 负载 */
+    unsigned int fn, fcap;      /* 当前 fragment 帧数与数组容量 */
+    unsigned int *fsz;
+    unsigned char *fkey;
+    unsigned long long *fpts;
     unsigned char vps[256], sps[256], pps[256];
     int vlen, slen, plen;
     unsigned long long pts0;
-    long long ctime;            /* 开始录的系统时间 (写进 mvhd/tkhd/mdhd, 时钟没对过时为 0) */
+    long long ctime;            /* 开始录的 UTC 时间 (写进 mvhd/tkhd/mdhd, 时钟没对过时为 0) */
     int geo;                    /* 有 GPS 位置: 写 udta/(c)xyz */
     double glat, glon, galt;
 } mp4w;
@@ -7273,45 +7582,39 @@ static void mp4_write_avcc(mp4_buf *b, const mp4w *m)
     mb_close(b, at);
 }
 
-/* 每帧时长(90kHz): 用相邻帧的编码器时间戳差; 异常值用前一个正常值兜底 */
-static unsigned int mp4_dur(const mp4w *m, unsigned int i, unsigned int prev)
-{
-    long long d;
-    if (i + 1 >= m->n) { return prev; }
-    d = (long long)(m->pts[i + 1] - m->pts[i]) * 9 / 100;
-    if (d <= 0 || d > 90000 * 2) { return prev; }
-    return (unsigned int)d;
-}
-
-static int mp4_write_moov(mp4w *m)
+/* 写 fMP4 初始化段: ftyp + moov(空 stbl + mvex/trex + 可选 GPS udta). 首帧收到参数集后立刻落盘. */
+static int mp4_write_init(mp4w *m)
 {
     mp4_buf b = {0};
-    size_t moov, trak, mdia, minf, stbl, a, e, se;
-    unsigned int i, total = 0, d, prev = 4500, nkey = 0, runs_at, nruns = 0, run_d = 0, run_n = 0;
-    unsigned int dur_ms, mt;
-    for (i = 0, prev = 4500; i < m->n; i++) { d = mp4_dur(m, i, prev); total += d; prev = d; }
-    dur_ms = (unsigned int)((unsigned long long)total * 1000 / 90000);
+    size_t ftyp, moov, trak, mdia, minf, stbl, mvex, a, e, se;
+    unsigned int mt;
+    size_t wn;
 
-    if (!m->geo) { m->geo = gps_fix_now(&m->glat, &m->glon, &m->galt); }   /* 开录时还没定位, 收尾时再试一次 */
-    mt = m->ctime ? (unsigned int)(m->ctime + 2082844800LL) : 0;              /* MP4 时间从 1904 年算 */
+    if (!m->geo) { m->geo = gps_fix_now(&m->glat, &m->glon, &m->galt); }
+    mt = m->ctime ? (unsigned int)(m->ctime + 2082844800LL) : 0;   /* MP4 时间从 1904 年 UTC 算 */
+
+    ftyp = mb_open(&b, "ftyp");
+    mb_put(&b, "isom", 4); mb_u32(&b, 0x200);
+    mb_put(&b, "isomiso2mp41iso5iso6", 20);
+    mb_close(&b, ftyp);
 
     moov = mb_open(&b, "moov");
     a = mb_openf(&b, "mvhd", 0);
-    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 1000); mb_u32(&b, dur_ms);
+    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 1000); mb_u32(&b, 0);
     mb_u32(&b, 0x00010000); mb_u16(&b, 0x0100); mb_zero(&b, 10); mb_matrix(&b); mb_zero(&b, 24);
     mb_u32(&b, 2);
     mb_close(&b, a);
 
     trak = mb_open(&b, "trak");
     a = mb_openf(&b, "tkhd", 3);
-    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 1); mb_u32(&b, 0); mb_u32(&b, dur_ms);
+    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 1); mb_u32(&b, 0); mb_u32(&b, 0);
     mb_zero(&b, 8); mb_u16(&b, 0); mb_u16(&b, 0); mb_u16(&b, 0); mb_u16(&b, 0); mb_matrix(&b);
     mb_u32(&b, (unsigned int)m->w << 16); mb_u32(&b, (unsigned int)m->h << 16);
     mb_close(&b, a);
 
     mdia = mb_open(&b, "mdia");
     a = mb_openf(&b, "mdhd", 0);
-    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 90000); mb_u32(&b, total); mb_u16(&b, 0x55C4); mb_u16(&b, 0);
+    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 90000); mb_u32(&b, 0); mb_u16(&b, 0x55C4); mb_u16(&b, 0);
     mb_close(&b, a);
     a = mb_openf(&b, "hdlr", 0);
     mb_u32(&b, 0); mb_put(&b, "vide", 4); mb_zero(&b, 12); mb_put(&b, "VideoHandler", 13);
@@ -7328,51 +7631,33 @@ static int mp4_write_moov(mp4w *m)
     stbl = mb_open(&b, "stbl");
     a = mb_openf(&b, "stsd", 0); mb_u32(&b, 1);
     se = mb_open(&b, m->hevc ? "hvc1" : "avc1");
-    mb_zero(&b, 6); mb_u16(&b, 1);                    /* data_reference_index */
+    mb_zero(&b, 6); mb_u16(&b, 1);
     mb_zero(&b, 16);
     mb_u16(&b, (unsigned int)m->w); mb_u16(&b, (unsigned int)m->h);
     mb_u32(&b, 0x00480000); mb_u32(&b, 0x00480000); mb_u32(&b, 0); mb_u16(&b, 1);
-    mb_zero(&b, 32);                                  /* compressorname */
+    mb_zero(&b, 32);
     mb_u16(&b, 0x0018); mb_u16(&b, 0xFFFF);
     if (m->hevc) { mp4_write_hvcc(&b, m); } else { mp4_write_avcc(&b, m); }
     mb_close(&b, se);
     mb_close(&b, a);
 
-    /* stts: 时长做游程编码 */
-    a = mb_openf(&b, "stts", 0);
-    runs_at = (unsigned int)b.n; mb_u32(&b, 0);
-    for (i = 0, prev = 4500; i < m->n; i++) {
-        d = mp4_dur(m, i, prev); prev = d;
-        if (run_n > 0 && d == run_d) { run_n++; continue; }
-        if (run_n > 0) { mb_u32(&b, run_n); mb_u32(&b, run_d); nruns++; }
-        run_d = d; run_n = 1;
-    }
-    if (run_n > 0) { mb_u32(&b, run_n); mb_u32(&b, run_d); nruns++; }
-    if (!b.oom) {
-        b.p[runs_at] = (unsigned char)(nruns >> 24); b.p[runs_at + 1] = (unsigned char)(nruns >> 16);
-        b.p[runs_at + 2] = (unsigned char)(nruns >> 8); b.p[runs_at + 3] = (unsigned char)nruns;
-    }
-    mb_close(&b, a);
-
-    for (i = 0; i < m->n; i++) { if (m->key[i]) { nkey++; } }
-    a = mb_openf(&b, "stss", 0); mb_u32(&b, nkey);
-    for (i = 0; i < m->n; i++) { if (m->key[i]) { mb_u32(&b, i + 1); } }
-    mb_close(&b, a);
-
-    a = mb_openf(&b, "stsc", 0); mb_u32(&b, 1); mb_u32(&b, 1); mb_u32(&b, 1); mb_u32(&b, 1); mb_close(&b, a);
-    a = mb_openf(&b, "stsz", 0); mb_u32(&b, 0); mb_u32(&b, m->n);
-    for (i = 0; i < m->n; i++) { mb_u32(&b, m->sz[i]); }
-    mb_close(&b, a);
-    a = mb_openf(&b, "stco", 0); mb_u32(&b, m->n);
-    for (i = 0; i < m->n; i++) { mb_u32(&b, m->pos[i]); }
-    mb_close(&b, a);
+    a = mb_openf(&b, "stts", 0); mb_u32(&b, 0); mb_close(&b, a);
+    a = mb_openf(&b, "stsc", 0); mb_u32(&b, 0); mb_close(&b, a);
+    a = mb_openf(&b, "stsz", 0); mb_u32(&b, 0); mb_u32(&b, 0); mb_close(&b, a);
+    a = mb_openf(&b, "stco", 0); mb_u32(&b, 0); mb_close(&b, a);
 
     mb_close(&b, stbl);
     mb_close(&b, minf);
     mb_close(&b, mdia);
     mb_close(&b, trak);
+
+    mvex = mb_open(&b, "mvex");
+    a = mb_openf(&b, "trex", 0);
+    mb_u32(&b, 1); mb_u32(&b, 1); mb_u32(&b, 3000); mb_u32(&b, 0); mb_u32(&b, 0x01010000U);
+    mb_close(&b, a);
+    mb_close(&b, mvex);
+
     if (m->geo) {
-        /* 位置: QuickTime 的 (c)xyz, 内容 = 2 字节长度 + 2 字节语言 + ISO 6709 字符串. ffprobe/手机相册认 */
         char iso[48];
         int len = snprintf(iso, sizeof(iso), "%+08.4f%+09.4f%+.1f/", m->glat, m->glon, m->galt);
         size_t ud = mb_open(&b, "udta");
@@ -7385,36 +7670,102 @@ static int mp4_write_moov(mp4w *m)
     mb_close(&b, moov);
 
     if (b.oom) { free(b.p); return -1; }
-    i = (unsigned int)fwrite(b.p, 1, b.n, m->f);
+    wn = fwrite(b.p, 1, b.n, m->f);
+    if (wn == b.n) { m->off += (long long)b.n; m->init_written = 1; }
     free(b.p);
-    return (i == b.n) ? 0 : -1;
+    return (wn == b.n && fflush(m->f) == 0) ? 0 : -1;
+}
+
+/* 把当前攒好的一个 fragment (moof + mdat) 顺序写盘并 fflush, 断电后已完成片段直接可播 */
+static int mp4_flush_frag(mp4w *m, unsigned long long next_pts)
+{
+    mp4_buf b = {0};
+    size_t moof, traf, a, doff_at;
+    unsigned int i, doff;
+    int ok;
+
+    if (m->fn == 0) { return 0; }
+    if (!m->init_written && mp4_write_init(m) != 0) { return -1; }
+
+    moof = mb_open(&b, "moof");
+    a = mb_openf(&b, "mfhd", 0);
+    mb_u32(&b, m->seq++);
+    mb_close(&b, a);
+
+    traf = mb_open(&b, "traf");
+    a = mb_openf(&b, "tfhd", 0x020000);        /* default-base-is-moof */
+    mb_u32(&b, 1);
+    mb_close(&b, a);
+
+    a = mb_openf(&b, "tfdt", 0x01000000);      /* version 1: 64-bit baseMediaDecodeTime */
+    mb_u32(&b, (unsigned int)(m->base_dts >> 32));
+    mb_u32(&b, (unsigned int)(m->base_dts & 0xFFFFFFFFU));
+    mb_close(&b, a);
+
+    /* trun flags: 0x001 data_offset | 0x100 sample_dur | 0x200 sample_size | 0x400 sample_flags */
+    a = mb_openf(&b, "trun", 0x000701);
+    mb_u32(&b, m->fn);
+    doff_at = b.n; mb_u32(&b, 0);              /* 占位, 闭合 moof 后回填 moof_size + 8 */
+    for (i = 0; i < m->fn; i++) {
+        long long d;
+        unsigned int dur;
+        if (i + 1 < m->fn) { d = (long long)(m->fpts[i + 1] - m->fpts[i]) * 9 / 100; }
+        else if (next_pts > m->fpts[i]) { d = (long long)(next_pts - m->fpts[i]) * 9 / 100; }
+        else { d = (long long)m->last_dur; }
+        dur = (d > 0 && d <= 90000 * 2) ? (unsigned int)d : m->last_dur;
+        m->last_dur = dur;
+        m->base_dts += dur;
+        mb_u32(&b, dur);
+        mb_u32(&b, m->fsz[i]);
+        mb_u32(&b, m->fkey[i] ? 0x02000000U : 0x01010000U);
+    }
+    mb_close(&b, a);
+    mb_close(&b, traf);
+    mb_close(&b, moof);
+
+    doff = (unsigned int)(b.n + 8);            /* mdat 负载相对 moof 起始的偏移 */
+    if (!b.oom) {
+        b.p[doff_at]     = (unsigned char)(doff >> 24);
+        b.p[doff_at + 1] = (unsigned char)(doff >> 16);
+        b.p[doff_at + 2] = (unsigned char)(doff >> 8);
+        b.p[doff_at + 3] = (unsigned char)doff;
+    }
+    mb_u32(&b, (unsigned int)(8 + m->fdata.n));
+    mb_put(&b, "mdat", 4);
+
+    if (b.oom || m->fdata.oom) { free(b.p); return -1; }
+    ok = (fwrite(b.p, 1, b.n, m->f) == b.n &&
+          fwrite(m->fdata.p, 1, m->fdata.n, m->f) == m->fdata.n &&
+          fflush(m->f) == 0);
+    if (ok) {
+        m->off += (long long)(b.n + m->fdata.n);
+        m->total_frames += m->fn;
+        g_rec_bytes = m->off;
+    }
+    free(b.p);
+    m->fn = 0;
+    m->fdata.n = 0;
+    m->fdata.oom = 0;
+    return ok ? 0 : -1;
 }
 
 static void rec_close(mp4w *m)
 {
-    unsigned char hdr[4];
-    unsigned int msz;
     int ok = 1;
     if (m->f == TD_NULL) { return; }
+    if (m->fn > 0 && mp4_flush_frag(m, 0) != 0) { ok = 0; }
     if (fflush(m->f) != 0) { ok = 0; }
-    msz = (unsigned int)(m->off - m->mdat_pos);
-    hdr[0] = (unsigned char)(msz >> 24); hdr[1] = (unsigned char)(msz >> 16);
-    hdr[2] = (unsigned char)(msz >> 8); hdr[3] = (unsigned char)msz;
-    if (ok && fseeko(m->f, (off_t)m->mdat_pos, SEEK_SET) == 0 && fwrite(hdr, 1, 4, m->f) == 4 &&
-        fseeko(m->f, 0, SEEK_END) == 0) {
-        if (m->n == 0 || mp4_write_moov(m) != 0) { ok = 0; }
-    } else {
-        ok = 0;
-    }
-    fflush(m->f);
     fsync(fileno(m->f));
     fclose(m->f);
     m->f = TD_NULL;
-    printf("[rec] closed %s: %u frames, %.1f MB %s\n", m->name, m->n, m->off / 1048576.0, ok ? "OK" : "(写入出错, 文件可能不完整)");
-    if (m->n == 0) { char p[64]; snprintf(p, sizeof(p), SD_DIR "/%s", m->name); unlink(p); }
-    free(m->sz); free(m->pos); free(m->key); free(m->pts);
-    m->sz = TD_NULL; m->pos = TD_NULL; m->key = TD_NULL; m->pts = TD_NULL;
-    m->n = 0; m->cap = 0;
+    printf("[rec] closed %s: %u frames (%u frags), %.1f MB %s\n",
+           m->name, m->total_frames, m->seq > 1 ? m->seq - 1 : 0,
+           m->off / 1048576.0, ok ? "OK" : "(写入出错, 文件可能不完整)");
+    if (m->total_frames == 0) { char p[64]; snprintf(p, sizeof(p), SD_DIR "/%s", m->name); unlink(p); }
+    free(m->fdata.p); free(m->fsz); free(m->fkey); free(m->fpts);
+    m->fdata.p = TD_NULL; m->fdata.n = 0; m->fdata.cap = 0; m->fdata.oom = 0;
+    m->fsz = TD_NULL; m->fkey = TD_NULL; m->fpts = TD_NULL;
+    m->fn = 0; m->fcap = 0; m->total_frames = 0;
     g_rec_writing = 0;
     g_rec_file[0] = '\0';
 }
@@ -7480,10 +7831,6 @@ static int rec_ensure_space(const char *cur)
 
 static int rec_open(mp4w *m, int sid, unsigned long long pts0)
 {
-    static const unsigned char ftyp[28] = {
-        0, 0, 0, 28, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0,
-        'i', 's', 'o', 'm', 'i', 's', 'o', '2', 'm', 'p', '4', '1'};
-    static const unsigned char mdat[8] = {0, 0, 0, 0, 'm', 'd', 'a', 't'};
     char path[64];
     ot_venc_chn_attr attr;
     (td_void)memset_s(m, sizeof(*m), 0, sizeof(*m));
@@ -7500,48 +7847,44 @@ static int rec_open(mp4w *m, int sid, unsigned long long pts0)
     m->f = fopen(path, "wb");
     if (m->f == TD_NULL) { return -1; }
     setvbuf(m->f, TD_NULL, _IOFBF, 512 * 1024);
-    if (fwrite(ftyp, 1, sizeof(ftyp), m->f) != sizeof(ftyp) || fwrite(mdat, 1, sizeof(mdat), m->f) != sizeof(mdat)) {
-        fclose(m->f); m->f = TD_NULL; unlink(path); return -1;
-    }
-    m->mdat_pos = sizeof(ftyp);
-    m->off = sizeof(ftyp) + sizeof(mdat);
+    m->seq = 1;
+    m->last_dur = 3000;
     m->pts0 = pts0;
     { time_t now = time(TD_NULL); m->ctime = (now > 1700000000) ? (long long)now : 0; }
     m->geo = gps_fix_now(&m->glat, &m->glon, &m->galt);
     snprintf(g_rec_file, sizeof(g_rec_file), "%s", m->name);
-    g_rec_bytes = m->off;
+    g_rec_bytes = 0;
     g_rec_secs = 0;
     g_rec_writing = 1;
-    printf("[rec] open %s (%s %dx%d)\n", m->name, m->hevc ? "H.265" : "H.264", m->w, m->h);
+    printf("[rec] open %s (fMP4 %s %dx%d)\n", m->name, m->hevc ? "H.265" : "H.264", m->w, m->h);
     return 0;
 }
 
-/* 一帧 Annex-B -> 若干 [4字节长度][NAL]; 参数集存起来放进 hvcC/avcC, 不进样本 */
+/* 一帧 Annex-B -> 若干 [4字节长度][NAL] 写入当前 fMP4 fragment; 逢关键帧或达上限自动落盘 */
 static int rec_write_frame(mp4w *m, const rec_frame *fr)
 {
     g_sd_act++;
     const unsigned char *d = fr->data;
     int n = fr->len, i = 0, s = -1, written = 0;
-    if (m->n >= m->cap) {
-        unsigned int nc = m->cap ? m->cap * 2 : 4096;
-        unsigned int *nsz = (unsigned int *)realloc(m->sz, nc * sizeof(unsigned int));
-        unsigned int *npos;
+
+    if (m->fn > 0 && (fr->key || m->fdata.n >= REC_FRAG_MAX_BYTES || m->fn >= REC_FRAG_MAX_FRAMES)) {
+        if (mp4_flush_frag(m, fr->pts) != 0) { return -1; }
+    }
+    if (m->fn >= m->fcap) {
+        unsigned int nc = m->fcap ? m->fcap * 2 : 128;
+        unsigned int *nsz = (unsigned int *)realloc(m->fsz, nc * sizeof(unsigned int));
         unsigned char *nkey;
         unsigned long long *npts;
         if (nsz == TD_NULL) { return -1; }
-        m->sz = nsz;
-        npos = (unsigned int *)realloc(m->pos, nc * sizeof(unsigned int));
-        if (npos == TD_NULL) { return -1; }
-        m->pos = npos;
-        nkey = (unsigned char *)realloc(m->key, nc);
+        m->fsz = nsz;
+        nkey = (unsigned char *)realloc(m->fkey, nc);
         if (nkey == TD_NULL) { return -1; }
-        m->key = nkey;
-        npts = (unsigned long long *)realloc(m->pts, nc * sizeof(unsigned long long));
+        m->fkey = nkey;
+        npts = (unsigned long long *)realloc(m->fpts, nc * sizeof(unsigned long long));
         if (npts == TD_NULL) { return -1; }
-        m->pts = npts;
-        m->cap = nc;
+        m->fpts = npts;
+        m->fcap = nc;
     }
-    /* 逐个 NAL 处理: s = 当前 NAL 起点 (起始码之后) */
     while (i <= n) {
         int sc = 0;
         if (i + 3 <= n && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) { sc = 3; }
@@ -7550,13 +7893,12 @@ static int rec_write_frame(mp4w *m, const rec_frame *fr)
             if (s >= 0 && i > s) {
                 const unsigned char *nal = d + s;
                 int len = i - s, t, skip = 0;
-                /* 去掉尾部补零 (下一个 4 字节起始码的第一个 0 已在 sc=4 里处理) */
                 if (m->hevc) {
                     t = (nal[0] >> 1) & 0x3f;
                     if (t == 32 && len <= (int)sizeof(m->vps)) { memcpy(m->vps, nal, len); m->vlen = len; skip = 1; }
                     else if (t == 33 && len <= (int)sizeof(m->sps)) { memcpy(m->sps, nal, len); m->slen = len; skip = 1; }
                     else if (t == 34 && len <= (int)sizeof(m->pps)) { memcpy(m->pps, nal, len); m->plen = len; skip = 1; }
-                    else if (t == 35) { skip = 1; }   /* AUD */
+                    else if (t == 35) { skip = 1; }
                 } else {
                     t = nal[0] & 0x1f;
                     if (t == 7 && len <= (int)sizeof(m->sps)) { memcpy(m->sps, nal, len); m->slen = len; skip = 1; }
@@ -7566,7 +7908,9 @@ static int rec_write_frame(mp4w *m, const rec_frame *fr)
                 if (!skip) {
                     unsigned char lp[4] = {(unsigned char)(len >> 24), (unsigned char)(len >> 16),
                                            (unsigned char)(len >> 8), (unsigned char)len};
-                    if (fwrite(lp, 1, 4, m->f) != 4 || fwrite(nal, 1, len, m->f) != (size_t)len) { return -1; }
+                    mb_put(&m->fdata, lp, 4);
+                    mb_put(&m->fdata, nal, (size_t)len);
+                    if (m->fdata.oom) { return -1; }
                     written += 4 + len;
                 }
             }
@@ -7577,14 +7921,16 @@ static int rec_write_frame(mp4w *m, const rec_frame *fr)
         }
         i++;
     }
-    if (written == 0) { return 0; }   /* 只有参数集的包, 不算一帧 */
-    m->sz[m->n] = (unsigned int)written;
-    m->pos[m->n] = (unsigned int)m->off;
-    m->key[m->n] = (unsigned char)fr->key;
-    m->pts[m->n] = fr->pts;
-    m->n++;
-    m->off += written;
-    g_rec_bytes = m->off;
+    if (!m->init_written &&
+        ((m->hevc && m->vlen && m->slen && m->plen) || (!m->hevc && m->slen && m->plen))) {
+        if (mp4_write_init(m) != 0) { return -1; }
+    }
+    if (written == 0) { return 0; }
+    m->fsz[m->fn] = (unsigned int)written;
+    m->fkey[m->fn] = (unsigned char)fr->key;
+    m->fpts[m->fn] = fr->pts;
+    m->fn++;
+    g_rec_bytes = m->off + (long long)m->fdata.n;
     g_rec_secs = (double)(fr->pts - m->pts0) / 1e6;
     return 0;
 }
@@ -7674,7 +8020,7 @@ static void *rec_writer_thread(void *arg)
 
         /* 分段: 到时间或文件太大, 在关键帧处切 */
         if (m.f != TD_NULL && f->key &&
-            ((long long)(f->pts - m.pts0) >= (long long)g_rec_seg * 1000000LL || m.off > REC_MAX_BYTES)) {
+            ((long long)(f->pts - m.pts0) >= (long long)g_rec_seg * 1000000LL || (m.off + (long long)m.fdata.n) > REC_MAX_BYTES)) {
             rec_close(&m);
         }
         if (m.f == TD_NULL) {
@@ -8099,6 +8445,7 @@ static int mcu_write(int fd, unsigned char reg, unsigned char val)
 /* 断电前收尾: 停录像(等文件收好) → 卸 SD → sync. 之后不再自动挂卡. */
 static void cam_poweroff_prepare(void)
 {
+    cam_wdt_stop();
     printf("[pwr] 准备断电: 停录像 / 卸载存储卡\n");
     g_sd_busy = 1;                              /* 监视线程别再去挂卡 */
     if (g_rec_on) { rec_stop_wait(); }
@@ -9914,6 +10261,7 @@ static td_s32 sample_venc_web(td_void)
     signal(SIGPIPE, SIG_IGN);
     cam_param_mount();
     cam_cfg_load();
+    cam_tz_apply();
     cam_net_apply();
     cam_phy_led_setup();            /* 网口灯: 平时灭, 有流量闪 */
     /* 开发用一次性开关: /tmp/param/cam_hold 存在 -> 删掉它并退出, 这次开机不占 ISP/VB.
@@ -10047,6 +10395,7 @@ static td_s32 sample_venc_web(td_void)
     listen(listen_fd, 8);
     tv.tv_sec = 1; tv.tv_usec = 0;
     setsockopt(listen_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    cam_wdt_init(30);
     printf("=== TianYuan IMX678 cam: web http://<ip>:8080/  rtsp://<ip>/main(H265 4K) /sub(H264 1080p) ===\n");
 
     while (g_sample_venc_exit == TD_FALSE) {
@@ -10059,6 +10408,7 @@ static td_s32 sample_venc_web(td_void)
     }
     close(listen_fd);
 EXIT_ALL:
+    cam_wdt_stop();
     g_sample_venc_exit = TD_TRUE;
     g_npu_stop = 1;
     printf("[exit] 1/6 stopping workers...\n");
