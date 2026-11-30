@@ -3142,6 +3142,7 @@ static volatile unsigned int g_sd_act = 0;  /* 每写一次卡加一, 单片机�
 #define SNAP4K_CAP (8 * 1024 * 1024)
 static unsigned char g_snap4k[SNAP4K_CAP];
 static volatile int g_snap4k_len = 0;
+static volatile unsigned int g_snap4k_seq = 0;
 static volatile int g_snap4k_drop = 0;   /* 因装不下而整帧丢弃的次数(网页 /info 可看) */
 static pthread_mutex_t g_snap4k_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_snap4k_ok = 0;   /* 1 = chn3 came up ok */
@@ -3311,6 +3312,7 @@ static const char g_web_html[] =
 "        <button class=\"btn g\" onclick=\"snap()\">📸 拍照存卡</button>"
 "        <button class=\"btn gray\" onclick=\"dl4k()\">⬇ 下载4K原图</button>"
 "        <div class=\"btnrow\" style=\"margin-top:0;flex-wrap:nowrap\"><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:13px\" onclick=\"rl()\">🔄 重载</button><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:13px\" onclick=\"fs()\">⛶ 全屏</button><button class=\"btn gray\" style=\"flex:1;padding:8px 4px;font-size:13px\" onclick=\"flip()\">🔃 翻转</button></div>"
+"        <div class=\"btnrow\" style=\"margin-top:0;flex-wrap:nowrap\"><button class=\"btn\" id=\"pq0\" style=\"flex:1;padding:7px 2px;font-size:12px\" onclick=\"setPvQ(0)\">流畅</button><button class=\"btn gray\" id=\"pq1\" style=\"flex:1;padding:7px 2px;font-size:12px\" onclick=\"setPvQ(1)\">高清35M</button><button class=\"btn gray\" id=\"pq2\" style=\"flex:1;padding:7px 2px;font-size:12px\" onclick=\"setPvQ(2)\">4K原画</button></div>"
 "        <div class=\"pvmini\">"
 "          <div class=\"pm\"><span>SD 写入</span><b id=\"pv_sd\">--</b></div>"
 "          <div class=\"pm\"><span>录像</span><b id=\"pv_rec\">--</b></div>"
@@ -3656,7 +3658,14 @@ static const char g_web_html[] =
 "function pvRec(){fetch('/sdrec?on='+(pvRecOn?0:1)).then(function(r){return r.text()}).then(function(t){msg('pvmsg',t);setTimeout(beat,300)})}"
 "function fmtmmss(s){s=Math.max(0,Math.floor(s||0));return pad(Math.floor(s/60))+':'+pad(s%60)}"
 "function snap(){fetch('/save').then(function(r){return r.text()}).then(function(t){msg('pvmsg',t)})}"
-"function rl(){$('v').src='/stream?'+Date.now()}"
+"var pvQ=0;"
+"function pvUrl(m){return m==2?('/stream4k?'+Date.now()):(m==1?('/stream?fast=1&'+Date.now()):('/stream?'+Date.now()))}"
+"function setPvQ(m){pvQ=m;for(var i=0;i<3;i++){var b=$('pq'+i);if(b)b.className=(i==m?'btn':'btn gray');}"
+"  if(m==0){fetch('/setpv?q=0')['catch'](function(){});msg('pvmsg','已切 720p 流畅 (~9M · 15fps)');}"
+"  else if(m==1){fetch('/setpv?q=1')['catch'](function(){});msg('pvmsg','已切 720p 高清 (35M · 25fps)');}"
+"  else{msg('pvmsg','已切 4K 原画流 (Q99 · ~65M · 2fps)');}"
+"  $('v').src=pvUrl(m);}"
+"function rl(){$('v').src=pvUrl(pvQ)}"
 "function fs(){var e=$('pvwrap');if(e.requestFullscreen)e.requestFullscreen();else if(e.webkitRequestFullscreen)e.webkitRequestFullscreen()}"
 "function vencHint(){var m=+$('v_mbps').value||0;if(!m){$('v_hint').innerText='';return}"
 "  var gbh=m/8*3600/1000;$('v_hint').innerText='最高约 '+(m/8).toFixed(1)+' MB/秒，每小时最多约 '+gbh.toFixed(0)+' GB；32G 卡最少能录约 '+(30/gbh).toFixed(1)+' 小时'+($('v_rc').value=='1'?'（可变码率时画面简单会录得更久）':'')}"
@@ -6241,6 +6250,7 @@ static void *web_reader4k_thread(void *arg)
                         stream.pack[i].addr + stream.pack[i].offset, l);
                     g_snap4k_len += (int)l;
                 }
+                g_snap4k_seq++;
                 pthread_mutex_unlock(&g_snap4k_lock);
             }
         }
@@ -6519,8 +6529,8 @@ static void *web_reader_thread(void *arg)
     return TD_NULL;
 }
 
-/* continuous multipart MJPEG - smooth in-browser live view */
-static void web_http_stream(int fd)
+/* continuous multipart MJPEG - smooth in-browser live view (fast=1 -> ~25fps) */
+static void web_http_stream(int fd, int fast)
 {
     const char *hdr =
         "HTTP/1.0 200 OK\r\nConnection: close\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n"
@@ -6528,7 +6538,7 @@ static void web_http_stream(int fd)
     unsigned char *buf;
     char part[128];
     int len, n;
-    if (write(fd, hdr, strlen(hdr)) <= 0) { return; }
+    if (web_write_all(fd, hdr, strlen(hdr)) != 0) { return; }
     buf = (unsigned char *)malloc(sizeof(g_web_jpeg));
     if (buf == TD_NULL) { return; }
     while (g_sample_venc_exit == TD_FALSE) {
@@ -6538,13 +6548,72 @@ static void web_http_stream(int fd)
         pthread_mutex_unlock(&g_web_lock);
         if (len > 0) {
             n = snprintf(part, sizeof(part), "--frm\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len);
-            if (write(fd, part, n) <= 0) { break; }
-            if (write(fd, buf, len) <= 0) { break; }
-            if (write(fd, "\r\n", 2) <= 0) { break; }
+            if (web_write_all(fd, part, (size_t)n) != 0) { break; }
+            if (web_write_all(fd, buf, (size_t)len) != 0) { break; }
+            if (web_write_all(fd, "\r\n", 2) != 0) { break; }
         }
-        usleep(66000); /* ~15 fps */
+        usleep(fast ? 35000 : 66000); /* fast ~25fps, normal ~15fps */
     }
     free(buf);
+}
+
+/* 4K Q99 实时原画 MJPEG 流 (复用 chn3, 单帧 ~3.8MB @2fps ≈ 60-75Mbps, 充分利用百兆网口) */
+static void web_http_stream4k(int fd)
+{
+    const char *hdr =
+        "HTTP/1.0 200 OK\r\nConnection: close\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n"
+        "Content-Type: multipart/x-mixed-replace; boundary=frm\r\n\r\n";
+    unsigned char *buf = TD_NULL;
+    size_t cap = 0;
+    unsigned int last_seq = 0;
+    char part[128];
+    if (!g_snap4k_ok) {
+        const char *e = "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 18\r\nConnection: close\r\n\r\n4K channel offline";
+        (void)web_write_all(fd, e, strlen(e));
+        return;
+    }
+    if (web_write_all(fd, hdr, strlen(hdr)) != 0) { return; }
+    while (g_sample_venc_exit == TD_FALSE) {
+        int len = 0;
+        if (g_snap4k_seq == last_seq) { usleep(40000); continue; }
+        pthread_mutex_lock(&g_snap4k_lock);
+        len = g_snap4k_len;
+        last_seq = g_snap4k_seq;
+        if (len > 0) {
+            if ((size_t)len > cap) {
+                unsigned char *nb = (unsigned char *)realloc(buf, (size_t)len);
+                if (nb != TD_NULL) { buf = nb; cap = (size_t)len; }
+                else { len = 0; }
+            }
+            if (len > 0) { (td_void)memcpy_s(buf, cap, g_snap4k, (size_t)len); }
+        }
+        pthread_mutex_unlock(&g_snap4k_lock);
+        if (len > 0) {
+            int n = snprintf(part, sizeof(part), "--frm\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len);
+            if (web_write_all(fd, part, (size_t)n) != 0) { break; }
+            if (web_write_all(fd, buf, (size_t)len) != 0) { break; }
+            if (web_write_all(fd, "\r\n", 2) != 0) { break; }
+        }
+    }
+    free(buf);
+}
+
+/* 运行中切换 720p 预览 MJPEG 码率: q=0 (9.1Mbps 流畅) / q=1 (35Mbps 高清) */
+static void cam_http_setpv(int fd, const char *req)
+{
+    char v[8] = "";
+    int q = 0;
+    ot_venc_chn_attr a;
+    if (cam_qparam(req, "q", v, sizeof(v)) && v[0]) { q = atoi(v) ? 1 : 0; }
+    if (ss_mpi_venc_get_chn_attr(2, &a) == TD_SUCCESS && a.rc_attr.rc_mode == OT_VENC_RC_MODE_MJPEG_CBR) {
+        a.rc_attr.mjpeg_cbr.bit_rate = q ? 35840 : 9102;
+        if (ss_mpi_venc_set_chn_attr(2, &a) == TD_SUCCESS) {
+            printf("[pv] 预览流码率切换为 %s\n", q ? "高清 35Mbps" : "流畅 9Mbps");
+            cam_http_text(fd, q ? "高清 35M" : "流畅 9M");
+            return;
+        }
+    }
+    cam_http_text(fd, "切换失败");
 }
 
 static void web_http_snap(int fd)
@@ -6678,8 +6747,12 @@ static void *web_client_thread(void *arg)
                 cam_http_regs(fd);
             } else if (strstr(req, "GET /reg") != TD_NULL) {
                 cam_http_reg(fd, req);
+            } else if (strstr(req, "GET /stream4k") != TD_NULL) {
+                web_http_stream4k(fd);
             } else if (strstr(req, "GET /stream") != TD_NULL) {
-                web_http_stream(fd);
+                web_http_stream(fd, strstr(req, "fast=1") != TD_NULL);
+            } else if (strstr(req, "GET /setpv") != TD_NULL) {
+                cam_http_setpv(fd, req);
             } else if (strstr(req, "GET /snap") != TD_NULL) {
                 web_http_snap(fd);
             } else if (strstr(req, "GET /info") != TD_NULL) {
