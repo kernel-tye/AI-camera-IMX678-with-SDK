@@ -8,3 +8,16 @@ src_changes/
 .DS_Store
 Thumbs.db
 images/
+mcu/stc8g_keys/test/sim
+mcu/stc8g_keys/*.ihx
+mcu/stc8g_keys/*.lk
+mcu/stc8g_keys/*.lst
+mcu/stc8g_keys/*.map
+mcu/stc8g_keys/*.mem
+mcu/stc8g_keys/*.rel
+mcu/stc8g_keys/*.rst
+mcu/stc8g_keys/*.sym
+mcu/stc8g_keys/*.asm
+mcu/stc8g_keys/*.lnk
+mcu/stc8g_keys/test/gps_test
+tools_deploy/phyled/phyreg

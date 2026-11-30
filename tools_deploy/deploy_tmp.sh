@@ -32,7 +32,7 @@ sleep 12
 
 echo "== 5/5 日志开头 + 冒烟测试 =="
 $PY "$HERE/board.py" sh "head -60 /tmp/$NAME.log"
-$PY "$HERE/verify.py" || true
+$PY "$HERE/verify.py" "${BOARD:-192.168.1.160}" || true
 
 echo
 echo "跑起来的是 /tmp/$NAME —— 重启就没了。确认没问题后再按 README 固化到 mtd5。"

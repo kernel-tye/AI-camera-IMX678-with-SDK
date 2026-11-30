@@ -25,7 +25,9 @@ extern "C" {
 #define IMX678_FULL_LINES_MAX 0xFFFFF
 
 #define IMX678_INCREASE_LINES  1  /* make real fps less than stand fps because NVR require */
-#define IMX678_VMAX_4K2K_LINEAR    (3300 + IMX678_INCREASE_LINES)
+/* 这块板 INCK=74.25MHz, HMAX=1100(0x302c/d) -> 一行 14.81us. 30fps 要 VMAX=2250 (74.25M/1100/2250=30).
+ * 原来照抄的 3300 是按另一种 HMAX 算的, 实际只有 20.4fps(11-29 VI 实测 20). AE 会按这个值覆写 VMAX 寄存器. */
+#define IMX678_VMAX_4K2K_LINEAR    (2250 + IMX678_INCREASE_LINES)
 
 typedef enum {
     IMX678_SENSOR_8M_30FPS_LINEAR_MODE = 0,

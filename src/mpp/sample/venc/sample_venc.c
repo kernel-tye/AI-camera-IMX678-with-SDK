@@ -411,6 +411,9 @@ static td_s32 sample_venc_sys_init(sample_venc_vb_attr *vb_attr)
     return ret;
 }
 
+static void cam_img_flip_apply(void);
+static int cam_venc_apply_rc(void);
+static int cam_venc_clamp_mbps(int m);
 static td_s32 sample_venc_vi_init(sample_vi_cfg *vi_cfg)
 {
     td_s32 ret;
@@ -420,6 +423,7 @@ static td_s32 sample_venc_vi_init(sample_vi_cfg *vi_cfg)
         sample_print("sample_comm_vi_start_vi failed: 0x%x\n", ret);
         return ret;
     }
+    cam_img_flip_apply();       /* 传感器初始化会把方向寄存器写回 0, 所以在它之后写 */
 
     return TD_SUCCESS;
 }
@@ -471,10 +475,12 @@ static td_s32 sample_venc_vpss_init(ot_vpss_grp vpss_grp, sample_venc_vpss_chn_a
     return ret;
 }
 
+static void cam_det_rgn_release(void);
 static td_void sample_venc_vpss_deinit(ot_vpss_grp vpss_grp, sample_venc_vpss_chn_attr *vpss_chan_cfg)
 {
     td_s32 ret;
 
+    cam_det_rgn_release();      /* 叠加层挂在 VPSS chn2 上, 必须先摘掉再停 VPSS, 否则退出时会卡死、ISP 不释放 */
     ret = sample_common_vpss_stop(vpss_grp, vpss_chan_cfg->enable, OT_VPSS_MAX_PHYS_CHN_NUM);
     if (ret != TD_SUCCESS) {
         sample_print("failed with %#x!\n", ret);
@@ -3111,7 +3117,19 @@ static unsigned char g_web_jpeg[1024 * 1024];
 static volatile int g_web_jlen = 0;
 static pthread_mutex_t g_web_lock = PTHREAD_MUTEX_INITIALIZER;
 static ot_venc_chn g_web_chn = 0;
-static int g_web_save_cnt = 0;
+/* SD 卡录像设置 (存 cam.conf; 模块代码在 RTSP 段之后) */
+static int g_rec_sid = 0;        /* 0 = 4K H.265 主码流, 1 = 1080p H.264 子码流 */
+static int g_rec_seg = 300;      /* 每段秒数 */
+static int g_rec_loop = 1;       /* 卡快满时删最旧的录像 */
+static int g_rec_auto = 0;       /* 开机/插卡自动开录 */
+static volatile int g_rec_on = 0;
+static volatile int g_mcu_ok = 0;        /* 按键/指示灯单片机(I2C2 0x3A)在线 */
+static volatile int g_mcu_fw = 0;        /* 单片机固件版本; >=2 是电源板(电池 + 12V 开关), 支持关机握手 */
+static volatile int g_mcu_vbat = 0;      /* 电池电压 mV (单片机用内部基准测), 0 = 不知道 */
+static volatile int g_mcu_pwrst = 0;     /* 单片机 0x19: bit0 请求关机 bit1 电池低 bit2 因电池低关机 */
+static volatile int g_mcu_off_req = 0;   /* 网页要求关机, 由 mcu_thread 执行 */
+static volatile int g_mcu_off_stage = 0; /* 0 没在关 1 正在收尾 2 已告诉单片机可以断电 */
+static volatile unsigned int g_sd_act = 0;  /* 每写一次卡加一, 单片机线程据此闪 SD 灯 */
 /* 4K JPEG snapshot channel (chn3): continuous low-fps MJPEG, newest frame kept */
 /* 4K MJPEG 单帧缓冲。**8MB 不是随手写的**: 原来是 4MB, 而细节多的 4K 画面(开灯的房间)
  * 一帧就能超过 4MB —— 于是只有"包0=JPEG头(678字节)"塞得进去, "包1=图像数据"被丢掉,
@@ -3147,7 +3165,7 @@ static const char g_web_html[] =
 ".card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}"
 ".card h4{margin:0 0 10px;font-size:13px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.5px}"
 "#pvwrap{text-align:left}"
-"#v{max-width:100%;width:100%;height:auto;border-radius:10px;transform:rotate(180deg);background:#000;border:1px solid var(--line)}"
+"#v{max-width:100%;width:100%;height:auto;border-radius:10px;background:#000;border:1px solid var(--line)}"
 ".pvlayout{display:flex;gap:14px;align-items:flex-start}"
 ".pvside{flex:0 0 150px;display:flex;flex-direction:column;gap:8px}"
 ".pvside .btn{width:100%;text-align:center}"
@@ -3271,6 +3289,7 @@ static const char g_web_html[] =
 "  <button class=\"on\" data-t=\"pv\">预览</button>"
 "  <button data-t=\"ai\">AI 检测</button>"
 "  <button data-t=\"img\">图像</button>"
+"  <button data-t=\"sd\">存储</button>"
 "  <button data-t=\"time\">时间</button>"
 "  <button data-t=\"rtsp\">RTSP</button>"
 "  <button data-t=\"sys\">系统</button>"
@@ -3301,7 +3320,7 @@ static const char g_web_html[] =
 "  </section>"
 "  <section class=\"tab\" id=\"ai\">"
 "    <div class=\"card\"><h4>🤖 AI 检测（NPU）</h4>"
-"      <div style=\"text-align:center;margin-bottom:12px\"><img id=\"v3\" style=\"max-width:100%;border-radius:10px;transform:rotate(180deg);background:#000;border:1px solid var(--line)\" alt=\"live\"></div>"
+"      <div style=\"text-align:center;margin-bottom:12px\"><img id=\"v3\" style=\"max-width:100%;border-radius:10px;background:#000;border:1px solid var(--line)\" alt=\"live\"></div>"
 "      <div class=\"pvmini\">"
 "        <div class=\"pm\"><span>目标数</span><b id=\"ai_n\">--</b></div>"
 "        <div class=\"pm\"><span>推理耗时</span><b id=\"ai_ms\">--</b></div>"
@@ -3343,7 +3362,7 @@ static const char g_web_html[] =
 "  </section>"
 "  <section class=\"tab\" id=\"img\">"
 "    <div class=\"card\"><h4>ISP 图像调节</h4>"
-"      <div style=\"text-align:center;margin-bottom:12px\"><img id=\"v2\" style=\"max-width:100%;border-radius:10px;transform:rotate(180deg);background:#000;border:1px solid var(--line)\" alt=\"live\"></div>"
+"      <div style=\"text-align:center;margin-bottom:12px\"><img id=\"v2\" style=\"max-width:100%;border-radius:10px;background:#000;border:1px solid var(--line)\" alt=\"live\"></div>"
 "      <div class=\"row\"><label>亮度</label><input type=range min=0 max=100 value=50 id=luma><span class=val id=vl>50</span></div>"
 "      <div class=\"row\"><label>对比度</label><input type=range min=0 max=100 value=50 id=contr><span class=val id=vc>50</span></div>"
 "      <div class=\"row\"><label>饱和度</label><input type=range min=0 max=100 value=50 id=satu><span class=val id=vs>50</span></div>"
@@ -3433,6 +3452,30 @@ static const char g_web_html[] =
 "      <small style=\"color:var(--mut)\">叠加到主码流(4K)与网页预览；时间取设备时钟(见「时间」页)。焦点条会随清晰度峰化。</small>"
 "    </div>"
 "  </section>"
+"  <section class=\"tab\" id=\"sd\">"
+"    <div class=\"card\"><h4>存储卡</h4>"
+"      <div class=\"stat full\"><div class=\"k\">状态</div><div class=\"n\" id=\"sd_st\" style=\"font-size:16px\">--</div>"
+"        <div class=\"bar\"><i id=\"sd_bar\" style=\"width:0\"></i></div><small id=\"sd_cap\" style=\"color:var(--mut)\"></small></div>"
+"      <div class=\"btnrow\" style=\"margin-top:12px\"><button class=\"btn g\" onclick=\"sdShot()\">📸 拍 4K 照片存卡</button>"
+"        <button class=\"btn gray\" id=\"sd_fmtbtn\" onclick=\"sdFmt()\">格式化存储卡</button></div>"
+"      <div class=\"msg\" id=\"sdmsg\"></div>"
+"    </div>"
+"    <div class=\"card\"><h4>录像</h4>"
+"      <div class=\"stat full\"><div class=\"k\">录像状态</div><div class=\"n\" id=\"rec_st\" style=\"font-size:16px\">--</div></div>"
+"      <div class=\"btnrow\" style=\"margin-top:12px\"><button class=\"btn g\" id=\"rec_btn\" onclick=\"recToggle()\">● 开始录像</button></div>"
+"      <div class=\"fld\"><label>录哪一路</label><select id=\"rec_sid\" onchange=\"sdSet()\"><option value=\"0\">4K · H.265（主码流，码率见「系统」页）</option><option value=\"1\">1080p · H.264（子码流，约 0.5 MB/秒）</option></select></div>"
+"      <div class=\"fld\"><label>每段时长</label><select id=\"rec_seg\" onchange=\"sdSet()\"><option value=\"60\">1 分钟</option><option value=\"300\">5 分钟</option><option value=\"600\">10 分钟</option><option value=\"1800\">30 分钟</option></select></div>"
+"      <div class=\"sw\"><input type=\"checkbox\" id=\"rec_loop\" onchange=\"sdSet()\"><label for=\"rec_loop\">卡快满时自动删除最旧的录像（循环录像）</label></div>"
+"      <div class=\"sw\"><input type=\"checkbox\" id=\"rec_auto\" onchange=\"sdSet()\"><label for=\"rec_auto\">开机或插卡后自动开始录像</label></div>"
+"      <div class=\"msg\" id=\"recmsg\"></div>"
+"      <small style=\"color:var(--mut)\">录像按段存成 MP4，每段单独一个文件。断电或拔卡时只有正在录的那一段会损坏，之前的段不受影响。</small>"
+"    </div>"
+"    <div class=\"card\"><h4>卡上的文件 <span id=\"sd_cnt\" style=\"color:var(--mut);font-size:12px\"></span></h4>"
+"      <table class=\"regt\"><thead><tr><th>文件</th><th>大小</th><th>时间</th><th>操作</th></tr></thead>"
+"      <tbody id=\"sd_files\"><tr><td colspan=\"4\" class=\"d\">读取中…</td></tr></tbody></table>"
+"      <div class=\"btnrow\" style=\"margin-top:10px\"><button class=\"btn gray\" onclick=\"sdList()\">刷新列表</button></div>"
+"    </div>"
+"  </section>"
 "  <section class=\"tab\" id=\"time\">"
 "    <div class=\"card\"><h4>设备时间</h4>"
 "      <div class=\"stat full\"><div class=\"k\">当前设备时间</div><div class=\"n\" id=\"devtime\">--</div></div>"
@@ -3472,7 +3515,10 @@ static const char g_web_html[] =
 "        <div class=\"stat full\"><div class=\"k\">内存 <span id=\"s_memtxt\" style=\"color:var(--mut);font-size:11px\"></span></div><div class=\"n\" id=\"s_mem\">--</div><div class=\"bar\"><i id=\"s_membar\" style=\"width:0\"></i></div></div>"
 "        <div class=\"stat\"><div class=\"k\">运行时长</div><div class=\"n\" id=\"s_up\">--</div></div>"
 "        <div class=\"stat\"><div class=\"k\">负载 1/5/15</div><div class=\"n\" id=\"s_load\" style=\"font-size:15px\">--</div></div>"
+"        <div class=\"stat\"><div class=\"k\">电池</div><div class=\"n\" id=\"s_bat\">--</div></div>"
 "      </div>"
+"      <div class=\"btnrow\" style=\"margin-top:10px\"><button class=\"btn gray\" style=\"background:#8e2b2b\" onclick=\"powerOff()\">关机</button></div>"
+"      <div class=\"msg\" id=\"pwrmsg\"></div>"
 "    </div>"
 "    <div class=\"card\"><h4>编码流</h4>"
 "      <table class=\"kv\">"
@@ -3480,6 +3526,22 @@ static const char g_web_html[] =
 "        <tr><td>sub (H.264 1080p)</td><td id=\"s_sub\">--</td></tr>"
 "        <tr><td>preview (MJPEG)</td><td id=\"s_pv\">--</td></tr>"
 "      </table>"
+"      <div class=\"fld\" style=\"margin-top:10px\"><label>4K 码率控制</label><select id=\"v_rc\"><option value=\"1\">可变码率 VBR（推荐：画面简单时自动省）</option><option value=\"0\">恒定码率 CBR（始终按设定码率）</option></select></div>"
+"      <div class=\"fld\"><label>4K 码率 / 上限 (Mbps, 4-120)</label><input id=\"v_mbps\" type=\"number\" min=\"4\" max=\"120\" step=\"1\"></div>"
+"      <div class=\"hint\" id=\"v_hint\"></div>"
+"      <div class=\"btnrow\"><button class=\"btn\" onclick=\"vencSet()\">应用</button></div>"
+"      <div class=\"msg\" id=\"vmsg\"></div>"
+"    </div>"
+"    <div class=\"card\"><h4>GPS</h4>"
+"      <table class=\"kv\">"
+"        <tr><td>状态</td><td id=\"g_st\">--</td></tr>"
+"        <tr><td>位置</td><td id=\"g_pos\">--</td></tr>"
+"        <tr><td>速度 / 海拔</td><td id=\"g_spd\">--</td></tr>"
+"        <tr><td>GPS 时间 (UTC)</td><td id=\"g_utc\">--</td></tr>"
+"        <tr><td>对时</td><td id=\"g_tm\">--</td></tr>"
+"      </table>"
+"      <div class=\"sw\"><input type=\"checkbox\" id=\"g_time\" onchange=\"gpsSet()\"><label for=\"g_time\">定位后用 GPS 对时</label></div>"
+"      <div class=\"sw\"><input type=\"checkbox\" id=\"g_osd\" onchange=\"gpsSet()\"><label for=\"g_osd\">画面第二行叠加坐标（对焦叠加开着时让给对焦值）</label></div>"
 "    </div>"
 "    <div class=\"card\"><h4>设备信息</h4>"
 "      <table class=\"kv\">"
@@ -3515,15 +3577,24 @@ static const char g_web_html[] =
 "    </div>"
 "  </section>"
 "  <section class=\"tab\" id=\"scr\">"
-"    <div class=\"card\"><h4>4.3\" DSI 屏幕（本地显示）</h4>"
+"    <div class=\"card\"><h4>MIPI 屏幕（本地显示）</h4>"
 "      <div class=\"sw\"><input type=\"checkbox\" id=\"scr_en\"><label for=\"scr_en\">启用屏幕显示</label></div>"
+"      <div class=\"fld\"><label>屏型号</label>"
+"        <select id=\"scr_type\"><option value=\"1\">2.4寸 ST7796S 320x480（1 lane）</option><option value=\"0\">微雪 4.3寸 800x480</option></select></div>"
+"      <div class=\"fld\"><label>旋转</label>"
+"        <select id=\"scr_rot\"><option value=\"0\">不转（横向画面上下留黑边）</option><option value=\"90\">转 90°</option><option value=\"270\">转 270°</option></select></div>"
+"      <div class=\"regrow2\"><label style=\"flex:0 0 auto\">复位 GPIO</label><input type=\"text\" id=\"scr_rst\" placeholder=\"-1=不接\" style=\"flex:0 0 70px\">"
+"        <label style=\"flex:0 0 auto\">背光 GPIO</label><input type=\"text\" id=\"scr_bl\" placeholder=\"-1=常亮\" style=\"flex:0 0 70px\"></div>"
+"      <small style=\"color:var(--mut)\">GPIO 编号 = 组×8+脚（例如 GPIO2_3 填 19），-1 表示没接。只对 2.4 寸有效，2.4 寸背光只有开/关。</small>"
+"      <div class=\"fld\"><label>初始化序列（2.4寸）</label>"
+"        <select id=\"scr_init\"><option value=\"0\">商家原版</option><option value=\"1\">加 F0 C3/96 解锁（原版不亮时试）</option></select></div>"
 "      <div class=\"row\"><label>背光亮度</label><input type=range min=0 max=255 value=200 id=scr_bright><span class=val id=scr_bv>200</span></div>"
 "      <div class=\"fld\"><label>画面来源（VPSS 通道）</label>"
 "        <select id=\"scr_src\"><option value=\"0\">通道0 · 4K</option><option value=\"1\">通道1 · 1080p</option><option value=\"2\" selected>通道2 · 720p（推荐）</option><option value=\"3\">通道3 · 4K快照</option></select></div>"
-"      <div class=\"sw\"><input type=\"checkbox\" id=\"scr_lr\"><label for=\"scr_lr\">左右镜像</label></div>"
+"      <div class=\"sw\"><input type=\"checkbox\" id=\"scr_lr\"><label for=\"scr_lr\">左右镜像（仅 4.3寸）</label></div>"
 "      <div class=\"btnrow\"><button class=\"btn g\" onclick=\"saveScr()\">保存并生效</button></div>"
 "      <div class=\"msg\" id=\"scrmsg\"></div>"
-"      <small style=\"color:var(--mut)\">状态：<span id=\"scr_run\">--</span>。屏接板子 J5（MIPI-TX），需回国接硬件后实测。来源/镜像改动在下次开屏时生效。</small>"
+"      <small style=\"color:var(--mut)\">状态：<span id=\"scr_run\">--</span>。屏接板子 J5（MIPI-TX）。改屏型、引脚、旋转、来源后点保存，会自动重开屏。</small>"
 "    </div>"
 "  </section>"
 "  <section class=\"tab\" id=\"term\">"
@@ -3547,15 +3618,17 @@ static const char g_web_html[] =
 "function logout(){fetch('/logout')['catch'](function(){});location.reload()}"
 "function start(){"
 "  if(started)return;started=true;"
-"  $('v').src='/stream';pollInfo();"
+"  $('v').src='/stream';pollInfo();vencLoad();gpsLoad();setInterval(gpsLoad,3000);$('v_mbps').oninput=vencHint;$('v_rc').onchange=vencHint;"
+"  fetch('/gettime').then(function(r){return r.json()}).then(function(j){if(j.epoch<1600000000)fetch('/settime?epoch='+Math.floor(Date.now()/1000))})['catch'](function(){});"
 "  setInterval(function(){if($('sys').classList.contains('on'))pollInfo();else beat();if($('gpio').classList.contains('on'))pollGpio();},3000);"
 "  setInterval(function(){if($('time').classList.contains('on'))pollTime();if($('ai').classList.contains('on'))pollNpu();"
-"    if($('img').classList.contains('on'))pollExp()},1000);"
+"    if($('img').classList.contains('on'))pollExp();if($('sd').classList.contains('on'))sdLoad()},1000);"
 "}"
 "/* tabs */"
 "document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){"
 "  document.querySelectorAll('#nav button').forEach(function(x){x.classList.remove('on')});b.classList.add('on');"
 "  document.querySelectorAll('.tab').forEach(function(x){x.classList.remove('on')});$(b.dataset.t).classList.add('on');"
+"  if(b.dataset.t=='sd'){sdLoad();sdList();}"
 "  if(b.dataset.t=='sys'){pollInfo();loadNet();}if(b.dataset.t=='time')pollTime();if(b.dataset.t=='rtsp')loadRtsp();if(b.dataset.t=='reg')pollReg();if(b.dataset.t=='gpio')pollGpio();if(b.dataset.t=='scr')loadScr();"
 "  if(b.dataset.t=='img'){$('v2').src='/stream?'+Date.now();loadOsd();loadExp();pollExp();loadPeak();loadWb();loadZoom();}else{if($('v2'))$('v2').removeAttribute('src');fvStop();}"
 "  if(b.dataset.t=='ai'){$('v3').src='/stream?'+Date.now();loadNpu();loadModels();pollNpu();}else{if($('v3'))$('v3').removeAttribute('src');}"
@@ -3564,7 +3637,22 @@ static const char g_web_html[] =
 "function snap(){fetch('/save').then(function(r){return r.text()}).then(function(t){msg('pvmsg',t)})}"
 "function rl(){$('v').src='/stream?'+Date.now()}"
 "function fs(){var e=$('pvwrap');if(e.requestFullscreen)e.requestFullscreen();else if(e.webkitRequestFullscreen)e.webkitRequestFullscreen()}"
-"var flp=1;function flip(){flp^=1;$('v').style.transform='rotate('+(flp?180:0)+'deg)'}"
+"function vencHint(){var m=+$('v_mbps').value||0;if(!m){$('v_hint').innerText='';return}"
+"  var gbh=m/8*3600/1000;$('v_hint').innerText='最高约 '+(m/8).toFixed(1)+' MB/秒，每小时最多约 '+gbh.toFixed(0)+' GB；32G 卡最少能录约 '+(30/gbh).toFixed(1)+' 小时'+($('v_rc').value=='1'?'（可变码率时画面简单会录得更久）':'')}"
+"function gpsLoad(){fetch('/gps').then(function(r){return r.json()}).then(function(j){var st;"
+"  if(!j.mcu)st='没有检测到单片机';else if(j.mcufw<3)st='单片机固件 v'+j.mcufw+' 不支持 GPS（要 v3）';"
+"  else if(j.age<0)st='没收到 GPS 数据（收到 '+j.bytes+' 字节）';else if(j.age>5)st='GPS 数据中断 '+Math.round(j.age)+' 秒';"
+"  else st=(j.fix?'已定位':'搜星中')+' · 卫星 '+j.sats+(j.q==2?' · 差分':'');"
+"  st+=' · 好句 '+j.ok+' 坏句 '+j.bad+(j.ovf?' · 溢出 '+j.ovf:'');$('g_st').innerText=st;"
+"  $('g_pos').innerHTML=j.fix?'<a target=_blank href=\"https://www.openstreetmap.org/?mlat='+j.lat+'&mlon='+j.lon+'#map=17/'+j.lat+'/'+j.lon+'\">'+j.lat.toFixed(6)+', '+j.lon.toFixed(6)+'</a>':'--';"
+"  $('g_spd').innerText=j.fix?(j.kmh.toFixed(1)+' km/h · '+j.alt.toFixed(1)+' m'):'--';"
+"  $('g_utc').innerText=j.utc||'--';$('g_tm').innerText=j.tmsg||(j.timeen?'等定位':'已关');"
+"  $('g_time').checked=!!j.timeen;$('g_osd').checked=!!j.osd})['catch'](function(){})}"
+"function gpsSet(){fetch('/setgps?time='+($('g_time').checked?1:0)+'&osd='+($('g_osd').checked?1:0)).then(function(){gpsLoad()})}"
+"function vencLoad(){fetch('/info').then(function(r){return r.json()}).then(function(j){$('v_rc').value=j.vrc;$('v_mbps').value=j.vmbps;vencHint()})}"
+"function vencSet(){fetch('/setvenc?rc='+$('v_rc').value+'&mbps='+$('v_mbps').value).then(function(r){return r.text()}).then(function(t){$('vmsg').innerText=t;vencLoad()})}"
+"function flip(){fetch('/info').then(function(r){return r.json()}).then(function(j){"
+"  var v=(j.flip==3)?0:3;fetch('/setflip?v='+v)})}"
 "var fb=0;$('v').onerror=function(){if(fb)return;fb=1;poll()};"
 "function poll(){$('v').src='/snap?'+Date.now()}"
 "$('v').addEventListener('load',function(){if(fb)setTimeout(poll,150)});"
@@ -3572,6 +3660,44 @@ static const char g_web_html[] =
 "function apply(){fetch('/set?luma='+$('luma').value+'&contr='+$('contr').value+'&satu='+$('satu').value+'&hue='+$('hue').value)}"
 "[['luma','vl'],['contr','vc'],['satu','vs'],['hue','vh']].forEach(function(p){"
 "  $(p[0]).oninput=function(){$(p[1]).innerText=$(p[0]).value;apply()}});"
+"/* sd card */"
+"var sdLastFile='',sdFmtArm=0,sdDelArm='';"
+"function mb(n){n=+n;if(n>=1073741824)return(n/1073741824).toFixed(2)+' GB';if(n>=1048576)return(n/1048576).toFixed(1)+' MB';if(n>=1024)return(n/1024).toFixed(0)+' KB';return n+' B'}"
+"function hms(s){s=Math.floor(s);var h=Math.floor(s/3600),m=Math.floor(s/60)%60;return(h?h+':'+pad(m):m)+':'+pad(s%60)}"
+"function sdLoad(){fetch('/sdinfo').then(function(r){return r.json()}).then(function(j){"
+"  var st;if(j.busy)st='正在格式化…';else if(!j.present)st='没有插卡';else if(!j.mounted)st='已插卡，但无法使用';else st='可用 · '+(j.fs=='vfat'?'FAT32':j.fs);"
+"  $('sd_st').innerText=st;"
+"  if(j.mounted&&j.total_mb>0){var u=j.total_mb-j.free_mb;$('sd_bar').style.width=Math.round(u/j.total_mb*100)+'%';"
+"    $('sd_cap').innerText='已用 '+(u/1024).toFixed(1)+' GB / 共 '+(j.total_mb/1024).toFixed(1)+' GB，剩余 '+(j.free_mb/1024).toFixed(1)+' GB'+(j.err?'　·　'+j.err:'')+(j.note?'　·　'+j.note:'')}"
+"  else{$('sd_bar').style.width='0';$('sd_cap').innerText=j.err||''}"
+"  if(j.rec){$('rec_st').innerHTML='<b style=\"color:#ff5d5d\">● 录制中</b> '+(j.file||'等待关键帧…')+(j.writing?' · '+hms(j.secs)+' · '+mb(j.bytes):'')+(j.drops?' · 丢帧 '+j.drops+' 次':'');"
+"    $('rec_btn').innerText='■ 停止录像';$('rec_btn').className='btn gray'}"
+"  else{$('rec_st').innerText=j.err&&j.mounted?j.err:'未在录像';$('rec_btn').innerText='● 开始录像';$('rec_btn').className='btn g'}"
+"  if(document.activeElement!=$('rec_sid'))$('rec_sid').value=j.sid;"
+"  if(document.activeElement!=$('rec_seg'))$('rec_seg').value=j.seg;"
+"  $('rec_loop').checked=!!j.loop;$('rec_auto').checked=!!j.auto;"
+"  if(j.file!=sdLastFile){sdLastFile=j.file;sdList()}"
+"})['catch'](function(){})}"
+"function sdList(){fetch('/sdls').then(function(r){return r.json()}).then(function(a){"
+"  a.sort(function(x,y){return x.n<y.n?1:-1});var tot=0,h='';"
+"  a.forEach(function(f){tot+=f.s;var t=f.t>946684800?new Date(f.t*1000).toLocaleString():'--';"
+"    var q=encodeURIComponent(f.n),ops;"
+"    if(f.w)ops='<span style=\"color:#ff5d5d\">录制中</span>';"
+"    else ops='<a href=\"/sdget?f='+q+'\" target=\"_blank\">查看</a> · <a href=\"/sdget?f='+q+'&dl=1\">下载</a> · <a href=\"#\" onclick=\"sdDel(\\''+f.n+'\\');return false\" id=\"del_'+f.n.replace('.','_')+'\">'+(sdDelArm==f.n?'<b style=\"color:#ff5d5d\">再点一次确认删除</b>':'删除')+'</a>';"
+"    h+='<tr><td>'+f.n+'</td><td>'+mb(f.s)+'</td><td>'+t+'</td><td>'+ops+'</td></tr>'});"
+"  $('sd_files').innerHTML=h||'<tr><td colspan=\"4\" class=\"d\">卡上还没有照片或录像</td></tr>';"
+"  $('sd_cnt').innerText=a.length?'（'+a.length+' 个，共 '+mb(tot)+'）':''})['catch'](function(){})}"
+"function sdDel(n){if(sdDelArm!=n){sdDelArm=n;sdList();setTimeout(function(){if(sdDelArm==n){sdDelArm='';sdList()}},4000);return}"
+"  sdDelArm='';fetch('/sddel?f='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){msg('sdmsg',n+'：'+t);sdList();sdLoad()})}"
+"function sdShot(){msg('sdmsg','正在保存…');fetch('/sdshot').then(function(r){return r.text()}).then(function(t){msg('sdmsg',t);sdList();sdLoad()})}"
+"function sdFmt(){if(!sdFmtArm){sdFmtArm=1;$('sd_fmtbtn').innerText='卡上所有文件都会删除，再点一次确认';"
+"    setTimeout(function(){sdFmtArm=0;$('sd_fmtbtn').innerText='格式化存储卡'},5000);return}"
+"  sdFmtArm=0;$('sd_fmtbtn').innerText='格式化存储卡';msg('sdmsg','正在格式化，约 10 秒…');"
+"  fetch('/sdfmt?yes=1').then(function(r){return r.text()}).then(function(t){msg('sdmsg',t);sdList();sdLoad()})}"
+"function recToggle(){var on=$('rec_btn').innerText.indexOf('开始')>=0;"
+"  fetch('/sdrec?on='+(on?1:0)).then(function(r){return r.text()}).then(function(t){msg('recmsg',t);setTimeout(sdLoad,300);setTimeout(sdList,800)})}"
+"function sdSet(){fetch('/sdset?sid='+$('rec_sid').value+'&seg='+$('rec_seg').value+'&loop='+($('rec_loop').checked?1:0)+'&auto='+($('rec_auto').checked?1:0))"
+"  .then(function(r){return r.text()}).then(function(t){msg('recmsg',t)})}"
 "/* time */"
 "function pad(n){return(n<10?'0':'')+n}"
 "function pollTime(){fetch('/gettime').then(function(r){return r.json()}).then(function(j){$('devtime').innerText=j.t})}"
@@ -3588,7 +3714,7 @@ static const char g_web_html[] =
 "/* sys */"
 "function kb(n){n=+n;if(n>=1048576)return(n/1048576).toFixed(1)+' GB';if(n>=1024)return(n/1024).toFixed(0)+' MB';return n+' KB'}"
 "function beat(){fetch('/info').then(function(r){return r.json()}).then(function(j){"
-"  $('hstat').innerHTML='<b>●</b> 在线 · '+(j.temp!=null?j.temp.toFixed(0)+'°C':'');"
+"  $('hstat').innerHTML='<b>●</b> 在线 · '+(j.temp!=null?j.temp.toFixed(0)+'°C':'')+batx(j)+sdx(j)+(j.rec?' · <b style=\"color:#ff5d5d\">● REC</b>':'');"
 "  var e;if(e=$('pv_fps'))e.innerText=(j.f2!=null?j.f2.toFixed(1):'0');"
 "  if(e=$('pv_kbps'))e.innerText=(j.k2!=null?(j.k2/1000).toFixed(1)+'M':'0');"
 "  if(e=$('pv_temp'))e.innerText=(j.temp!=null?j.temp.toFixed(0)+'°':'--');"
@@ -3599,10 +3725,17 @@ static const char g_web_html[] =
 "  var mu=j.memtotal-j.memavail,pct=j.memtotal?Math.round(mu/j.memtotal*100):0;"
 "  $('s_mem').innerHTML=pct+'<small>%</small>';$('s_memtxt').innerText=kb(mu)+' / '+kb(j.memtotal);$('s_membar').style.width=pct+'%';"
 "  $('s_up').innerHTML=fmtup(j.uptime);$('s_load').innerText=j.load;"
+"  $('s_bat').innerHTML=j.vbat?(j.vbat/1000).toFixed(2)+'<small> V</small>'+((j.pwr&2)?' <small style=\"color:#ff5d5d\">低</small>':''):(j.mcu?'--':'<small>无电源板</small>');"
 "  $('s_main').innerText=stx(j.f0,j.k0);$('s_sub').innerText=stx(j.f1,j.k1);$('s_pv').innerText=stx(j.f2,j.k2);"
 "  $('s_ip').innerText=j.ip||'--';$('s_mmz').innerText=j.mmz||'--';$('s_kern').innerText=j.kern||'--';"
-"  $('hstat').innerHTML='<b>●</b> 在线 · '+(j.temp!=null?j.temp.toFixed(0)+'°C':'');"
+"  $('hstat').innerHTML='<b>●</b> 在线 · '+(j.temp!=null?j.temp.toFixed(0)+'°C':'')+batx(j)+sdx(j)+(j.rec?' · <b style=\"color:#ff5d5d\">● REC</b>':'');"
 "})['catch'](function(){$('hstat').innerText='离线'})}"
+"function sdx(j){return j.sdalert?' · <b style=\"color:#ff5d5d\">⚠ '+j.sdalert+'</b>':''}"
+"function batx(j){if(!j.vbat)return '';var t=' · 电池 '+(j.vbat/1000).toFixed(2)+'V';"
+"  if(j.off)return t+' · <b style=\"color:#ff5d5d\">关机中</b>';"
+"  return (j.pwr&2)?' · <b style=\"color:#ff5d5d\">'+t.slice(3)+' 电量低</b>':t}"
+"function powerOff(){if(!confirm('确定关机？会先停止录像、卸载存储卡，然后断电。'))return;"
+"  fetch('/poweroff?yes=1').then(function(r){return r.text()}).then(function(t){msg('pwrmsg',t)})['catch'](function(){msg('pwrmsg','请求失败')})}"
 "function stx(f,k){return (f!=null?f.toFixed(1):'0')+' fps · '+(k!=null?(k/1000).toFixed(1):'0')+' Mbps'}"
 "function fmtup(s){s=Math.floor(s);var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);"
 "  return(d?d+'d ':'')+pad(h)+':'+pad(m)}"
@@ -3616,9 +3749,12 @@ static const char g_web_html[] =
 "function scrStat(r){$('scr_run').innerText=r?'已开启':'已关闭'}"
 "function loadScr(){fetch('/getscr').then(function(r){return r.json()}).then(function(j){"
 "  $('scr_en').checked=!!j.en;$('scr_bright').value=j.bright;$('scr_bv').innerText=j.bright;"
-"  $('scr_src').value=j.src;$('scr_lr').checked=!!j.lr;scrStat(j.run)})['catch'](function(){})}"
+"  $('scr_src').value=j.src;$('scr_lr').checked=!!j.lr;$('scr_type').value=j.type;$('scr_rot').value=j.rot;"
+"  $('scr_rst').value=j.rst;$('scr_bl').value=j.bl;$('scr_init').value=j.init;scrStat(j.run)})['catch'](function(){})}"
 "$('scr_bright').oninput=function(){$('scr_bv').innerText=$('scr_bright').value};"
-"function saveScr(){var u='/setscr?en='+($('scr_en').checked?1:0)+'&bright='+$('scr_bright').value+'&src='+$('scr_src').value+'&lr='+($('scr_lr').checked?1:0);"
+"function saveScr(){var u='/setscr?en='+($('scr_en').checked?1:0)+'&bright='+$('scr_bright').value+'&src='+$('scr_src').value+'&lr='+($('scr_lr').checked?1:0)"
+"  +'&type='+$('scr_type').value+'&rot='+$('scr_rot').value+'&init='+$('scr_init').value"
+"  +'&rst='+encodeURIComponent($('scr_rst').value||'-1')+'&bl='+encodeURIComponent($('scr_bl').value||'-1');"
 "  msg('scrmsg','正在应用…');fetch(u).then(function(r){return r.text()}).then(function(t){msg('scrmsg',t);loadScr()})['catch'](function(){msg('scrmsg','失败')})}"
 "/* focus assist */"
 "var fvTimer=null,fvMax=0;"
@@ -3785,10 +3921,22 @@ static int  g_isp_luma = 50, g_isp_contr = 50, g_isp_satu = 50, g_isp_hue = 50; 
 static int  g_scr_en = 0;          /* 0=关(默认) 1=开 */
 static int  g_scr_bright = 200;    /* 背光 0..255 */
 static int  g_scr_src = 2;         /* 镜像哪个 VPSS 物理通道到屏 (2=720p 预览) */
-static int  g_scr_lr = 0;          /* 0=正常 1=左右镜像 (attiny LCD_LR) */
+static int  g_scr_lr = 0;          /* 0=正常 1=左右镜像 (attiny LCD_LR, 只对 4.3 寸有效) */
+static int  g_scr_type = 1;        /* 0=微雪 4.3" 800x480(attiny)  1=2.4" ST7796S 320x480 (90-22424-6376A) */
+static int  g_scr_rst = -1;        /* ST7796 复位脚 GPIO 编号 = 组*8+脚, -1=不用(靠转接板上电复位 + 软复位 0x01) */
+static int  g_scr_bl = -1;         /* ST7796 背光使能 GPIO 编号(接转接板 BLK), -1=不用(BLK 直接接 3.3V 常亮) */
+static int  g_venc_rc = 1;          /* 4K 主码流码率控制: 0 = CBR 恒定, 1 = VBR 可变(上限 g_venc_mbps, 简单画面自动省) */
+static int  g_venc_mbps = 60;       /* 4K 主码流码率(CBR)/上限(VBR), Mbps. 范围 4..120 */
+static int  g_img_flip = 3;        /* 传感器读出方向: bit0 水平镜像 bit1 垂直翻转; 3 = 转 180° (相机是倒着装的) */
+static char g_scr_id[16] = "";     /* 从屏回读的 ID (DCS 0x04, 3 字节 hex), 读不到为空 */
+static int  g_scr_pwr = -1;        /* 回读的电源模式 (DCS 0x0A), 0x9C = 睡眠退出+显示开, -1 = 没读到 */
+static int  g_scr_rot = 0;         /* 画面旋转 0/90/270 (竖屏可转 90 让画面占满) */
+static int  g_scr_init = 0;        /* ST7796 初始化序列: 0=商家原版  1=前后加 F0 C3/96 解锁(原版不亮时试) */
 static volatile int g_scr_running = 0;
 /* OSD 时间戳水印 (MPP region overlay, ARGB1555). 默认开 */
 static int  g_osd_en = 1;
+static int  g_osd_gps_en = 0;      /* OSD 第二行显示 GPS 坐标 (对焦叠加开着时让给对焦值) */
+static int  g_gps_time_en = 1;     /* GPS 定位后用它对系统时钟 */
 static int  g_osd_ready = 0;       /* region 创建+attach 成功 */
 /* 对焦助手 (ISP AF 统计焦点值). g_af_ok = AF 统计已启用 */
 static int  g_af_ok = 0;
@@ -3876,14 +4024,20 @@ static void cam_cfg_save(void)
                "npu_model=%s\nfocus_follow=%d\n"
                "exp_manual=%d\nexp_us=%d\nexp_gain=%d\nexp_comp=%d\nexp_maxus=%d\n"
                "peak_en=%d\npeak_th=%d\npeak_color=%d\nzebra_en=%d\nzebra_th=%d\n"
-               "wb_manual=%d\nwb_temp=%d\nwb_shift=%d\nwb_rgain=%d\nwb_bgain=%d\nevf_en=%d\n",
+               "wb_manual=%d\nwb_temp=%d\nwb_shift=%d\nwb_rgain=%d\nwb_bgain=%d\nevf_en=%d\n"
+               "rec_sid=%d\nrec_seg=%d\nrec_loop=%d\nrec_auto=%d\n"
+               "scr_type=%d\nscr_rst=%d\nscr_bl=%d\nscr_rot=%d\nscr_init=%d\nimg_flip=%d\nvenc_rc=%d\nvenc_mbps=%d\n"
+               "osd_gps=%d\ngps_time=%d\n",
         g_cam_user, g_cam_pass, g_rtsp_auth_en, g_net_ip, g_net_mask, g_net_gw,
         g_isp_luma, g_isp_contr, g_isp_satu, g_isp_hue,
         g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_osd_en, g_osd_focus_en, g_focus_spot,
         g_npu_en, g_npu_interval, g_npu_draw, g_npu_score, g_npu_cls, g_npu_nms, g_npu_model,
         g_focus_follow, g_exp_manual, g_exp_us, g_exp_gain, g_exp_comp, g_exp_maxus,
         g_peak_en, g_peak_th, g_peak_color, g_zebra_en, g_zebra_th,
-        g_wb_manual, g_wb_temp, g_wb_shift, g_wb_rgain, g_wb_bgain, g_evf_en);
+        g_wb_manual, g_wb_temp, g_wb_shift, g_wb_rgain, g_wb_bgain, g_evf_en,
+        g_rec_sid, g_rec_seg, g_rec_loop, g_rec_auto,
+        g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_img_flip, g_venc_rc, g_venc_mbps,
+        g_osd_gps_en, g_gps_time_en);
         /* 注意: g_zoom* 是**故意不存**的 —— 放大对焦是临时取景动作, 见其定义处的说明 */
     pthread_mutex_unlock(&g_cfg_lock);
     fclose(f);
@@ -3911,6 +4065,11 @@ static void cam_cfg_load(void)
         else if (!strncmp(line, "scr_bright=", 11)) { g_scr_bright = atoi(line + 11); }
         else if (!strncmp(line, "scr_src=", 8)) { g_scr_src = atoi(line + 8); }
         else if (!strncmp(line, "scr_lr=", 7)) { g_scr_lr = atoi(line + 7) ? 1 : 0; }
+        else if (!strncmp(line, "scr_type=", 9)) { g_scr_type = atoi(line + 9) ? 1 : 0; }
+        else if (!strncmp(line, "scr_rst=", 8)) { g_scr_rst = atoi(line + 8); }
+        else if (!strncmp(line, "scr_bl=", 7)) { g_scr_bl = atoi(line + 7); }
+        else if (!strncmp(line, "scr_rot=", 8)) { g_scr_rot = atoi(line + 8); }
+        else if (!strncmp(line, "scr_init=", 9)) { g_scr_init = atoi(line + 9) ? 1 : 0; }
         else if (!strncmp(line, "osd_en=", 7)) { g_osd_en = atoi(line + 7) ? 1 : 0; }
         else if (!strncmp(line, "osd_focus=", 10)) { g_osd_focus_en = atoi(line + 10) ? 1 : 0; }
         else if (!strncmp(line, "focus_spot=", 11)) { g_focus_spot = atoi(line + 11) ? 1 : 0; }
@@ -3946,6 +4105,15 @@ static void cam_cfg_load(void)
         else if (!strncmp(line, "wb_rgain=", 9)) { g_wb_rgain = atoi(line + 9); if (g_wb_rgain < 1) { g_wb_rgain = 1; } if (g_wb_rgain > 0xFFF) { g_wb_rgain = 0xFFF; } }
         else if (!strncmp(line, "wb_bgain=", 9)) { g_wb_bgain = atoi(line + 9); if (g_wb_bgain < 1) { g_wb_bgain = 1; } if (g_wb_bgain > 0xFFF) { g_wb_bgain = 0xFFF; } }
         else if (!strncmp(line, "evf_en=", 7)) { g_evf_en = atoi(line + 7) ? 1 : 0; }
+        else if (!strncmp(line, "rec_sid=", 8)) { g_rec_sid = atoi(line + 8) ? 1 : 0; }
+        else if (!strncmp(line, "rec_seg=", 8)) { g_rec_seg = atoi(line + 8); if (g_rec_seg < 30) { g_rec_seg = 30; } if (g_rec_seg > 3600) { g_rec_seg = 3600; } }
+        else if (!strncmp(line, "rec_loop=", 9)) { g_rec_loop = atoi(line + 9) ? 1 : 0; }
+        else if (!strncmp(line, "rec_auto=", 9)) { g_rec_auto = atoi(line + 9) ? 1 : 0; }
+        else if (!strncmp(line, "img_flip=", 9)) { g_img_flip = atoi(line + 9) & 3; }
+        else if (!strncmp(line, "venc_rc=", 8)) { g_venc_rc = atoi(line + 8) ? 1 : 0; }
+        else if (!strncmp(line, "venc_mbps=", 10)) { g_venc_mbps = cam_venc_clamp_mbps(atoi(line + 10)); }
+        else if (!strncmp(line, "osd_gps=", 8)) { g_osd_gps_en = atoi(line + 8) ? 1 : 0; }
+        else if (!strncmp(line, "gps_time=", 9)) { g_gps_time_en = atoi(line + 9) ? 1 : 0; }
     }
     pthread_mutex_unlock(&g_cfg_lock);
     fclose(f);
@@ -3967,6 +4135,43 @@ static void cam_net_apply(void)
         snprintf(cmd, sizeof(cmd), "route add default gw %s 2>/dev/null", gw);
         (void)system(cmd);
     }
+}
+
+/* 网口灯: PHY 是 RTL8201F (id 001c:c816). 板上网口座只有一个灯, 接在 LED0 脚上而且是反相的
+ * (引脚"无效"时亮). 出厂 LED_sel=11 时 LED0 只管 10M, 跑 100M 就一直"无效" = 常亮不闪.
+ * 改成自定义 LED: page7 reg17 = 0x000B (LED0 = 10M/100M 连接 + 活动), reg19 bit3 = 1 开自定义.
+ * 反相后效果: 网线连着、没流量时灭, 有流量时闪. 2026-11-29 在板上对着灯试出来的
+ * (手册 Rev0.91 没写 LED 极性). PHY 寄存器重启会恢复出厂, 所以每次启动写一次. */
+#include <linux/mii.h>
+#include <linux/sockios.h>
+static void cam_phy_led_setup(void)
+{
+    struct ifreq ifr;
+    struct mii_ioctl_data *mii = (struct mii_ioctl_data *)&ifr.ifr_data;
+    int s = socket(AF_INET, SOCK_DGRAM, 0), id1, id2, r19, r17;
+    if (s < 0) { return; }
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "eth0");
+    if (ioctl(s, SIOCGMIIPHY, &ifr) < 0) { printf("[phy] SIOCGMIIPHY: %s\n", strerror(errno)); close(s); return; }
+#define PHY_RD(r, v) do { mii->reg_num = (r); if (ioctl(s, SIOCGMIIREG, &ifr) < 0) { goto out; } (v) = mii->val_out; } while (0)
+#define PHY_WR(r, v) do { mii->reg_num = (r); mii->val_in = (v); if (ioctl(s, SIOCSMIIREG, &ifr) < 0) { goto out; } } while (0)
+    PHY_RD(2, id1); PHY_RD(3, id2);
+    if (id1 != 0x001c || (id2 & 0xfff0) != 0xc810) { printf("[phy] 不是 RTL8201F (%04x:%04x), 网口灯不改\n", id1, id2); goto out; }
+    PHY_WR(31, 7);
+    PHY_WR(17, 0x000B);
+    PHY_RD(19, r19);
+    PHY_WR(19, r19 | 0x0008);
+    PHY_RD(17, r17); PHY_RD(19, r19);
+    PHY_WR(31, 0);
+    printf("[phy] 网口灯: reg17=%04x reg19=%04x (平时灭, 有流量时闪)\n", r17, r19);
+    close(s);
+    return;
+out:
+    printf("[phy] 读写 PHY 寄存器失败: %s\n", strerror(errno));
+    mii->reg_num = 31; mii->val_in = 0; (void)ioctl(s, SIOCSMIIREG, &ifr);   /* 尽量切回 page0 */
+    close(s);
+#undef PHY_RD
+#undef PHY_WR
 }
 
 /* start dropbear SSH (:22). host key persisted in param partition so it's stable across reboots. */
@@ -4084,40 +4289,272 @@ static const sample_vo_mipi_tx_cfg g_scr_cfg = {
     },
 };
 
-/* 开屏: attiny 上电 -> 起 VO -> 起 mipi_tx -> 把一个正在产帧的 VPSS 通道镜像到 VO.
+/* ===================== 2.4" ST7796S 320x480 MIPI 1-lane (90-22424-6376A, 玻璃 N23501) =====================
+ * 资料: "AI camera/2.4寸TFT-90-22424-6376A/ST7796S_N23501_320X480_MIPI-1Lane.csc"(商家初始化+时序).
+ * 转接板自带 STI9287 背光升压, 只需 3.3V + BLK 使能; RST 可接 GPIO 也可不接(先发软复位 0x01).
+ * 时序: HBP60 HFP120 HSW2, VBP20 VFP10 VSW2 -> htotal 502 x vtotal 512 x 60Hz = 15.42MHz (商家上限 18.75MHz).
+ * 1 lane RGB888 至少要 15.42*24 = 370Mbps, 商家写 550Mbps, 照用.
+ * [未实测] 屏还没接; 不亮/花屏时依次试: scr_init=1, video_mode 改 NON_BURST_MODE_SYNC_PULSES, phy_data_rate 改 400. */
+#define ST_PCLK_HZ 15421440
+#define ST_DCS_SHORT0 0x05   /* DCS short write, 无参数 */
+#define ST_DCS_SHORT1 0x15   /* DCS short write, 1 个参数: cmd_size = 参数<<8 | 命令 */
+#define ST_DCS_LONG   0x39   /* DCS long write: cmd 指向 [命令, 参数...] */
+#define ST_LP 0              /* MIPI_TX_WORK_MODE_LP: 初始化命令用低功耗模式发 */
+
+static const td_u8 g_st_f0_vendor[] = { 0xF0, 0x55, 0xAA, 0x52, 0x08, 0x00 };
+static const td_u8 g_st_b1[]  = { 0xB1, 0xFB, 0x00 };
+static const td_u8 g_st_e8[]  = { 0xE8, 0x40, 0x82, 0x07, 0x18, 0x27, 0x0A, 0xB6, 0x33 };
+static const td_u8 g_st_e0[]  = { 0xE0, 0xF0, 0x07, 0x11, 0x14, 0x16, 0x0C, 0x42, 0x55, 0x50, 0x0B, 0x16, 0x16, 0x20, 0x23 };
+static const td_u8 g_st_e1[]  = { 0xE1, 0xF0, 0x06, 0x11, 0x13, 0x14, 0x1C, 0x42, 0x54, 0x51, 0x0B, 0x16, 0x15, 0x20, 0x22 };
+
+/* 商家原版顺序, 前面加了软复位 0x01(RST 不接 GPIO 也能复位). {devno work_mode lp_clk_en data_type cmd_size cmd}, usleep */
+static mipi_tx_cmd_info g_st_cmds_vendor[] = {
+    {{0, ST_LP, 0, ST_DCS_SHORT0, 0x0001, NULL}, 120000},                       /* SWRESET */
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_f0_vendor), g_st_f0_vendor}, 1000},
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_b1), g_st_b1}, 1000},               /* 商家注释: Video Mode Enable */
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x4036, NULL}, 1000},                         /* 36 40 MADCTL */
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x773A, NULL}, 1000},                         /* 3A 77 RGB888 */
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x01B4, NULL}, 1000},                         /* B4 01 */
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_e8), g_st_e8}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0xA7C2, NULL}, 1000},                         /* C2 A7 */
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x0BC5, NULL}, 1000},                         /* C5 0B VCOM */
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_e0), g_st_e0}, 1000},               /* 正 gamma */
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_e1), g_st_e1}, 1000},               /* 负 gamma */
+    {{0, ST_LP, 0, ST_DCS_SHORT0, 0x0011, NULL}, 120000},                       /* SLPOUT, 等 120ms */
+    {{0, ST_LP, 0, ST_DCS_SHORT0, 0x0029, NULL}, 10000},                        /* DISPON */
+};
+#define ST_CMDS_VENDOR_N ((td_u32)(sizeof(g_st_cmds_vendor) / sizeof(g_st_cmds_vendor[0])))
+
+/* 备选: 按 ST7796S 手册 9.3.23, B4/C2/C5/E0/E1/E8 属于 command 2, 要先 F0 C3 + F0 96 解锁, 最后 F0 3C + F0 69 关上.
+ * 商家原版没有这两步(第一条 F0 55 AA 52 08 00 像 NT35510 的翻页命令). 原版不亮就设 scr_init=1 试这一套. */
+static mipi_tx_cmd_info g_st_cmds_unlock[] = {
+    {{0, ST_LP, 0, ST_DCS_SHORT0, 0x0001, NULL}, 120000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0xC3F0, NULL}, 1000},                         /* F0 C3 */
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x96F0, NULL}, 1000},                         /* F0 96 */
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_b1), g_st_b1}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x4036, NULL}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x773A, NULL}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x01B4, NULL}, 1000},
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_e8), g_st_e8}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0xA7C2, NULL}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x0BC5, NULL}, 1000},
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_e0), g_st_e0}, 1000},
+    {{0, ST_LP, 0, ST_DCS_LONG, sizeof(g_st_e1), g_st_e1}, 1000},
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x3CF0, NULL}, 1000},                         /* F0 3C */
+    {{0, ST_LP, 0, ST_DCS_SHORT1, 0x69F0, NULL}, 1000},                         /* F0 69 */
+    {{0, ST_LP, 0, ST_DCS_SHORT0, 0x0011, NULL}, 120000},
+    {{0, ST_LP, 0, ST_DCS_SHORT0, 0x0029, NULL}, 10000},
+};
+#define ST_CMDS_UNLOCK_N ((td_u32)(sizeof(g_st_cmds_unlock) / sizeof(g_st_cmds_unlock[0])))
+
+/* 不是 const: cam_scr_start 按 g_scr_init 填 cmd_count/cmd_info */
+static sample_vo_mipi_tx_cfg g_scr_cfg_st = {
+    .vo_config = {
+        .vo_dev = SAMPLE_VO_DEV_UHD,
+        .vo_layer = SAMPLE_VO_LAYER_VHD0,
+        .vo_intf_type = OT_VO_INTF_MIPI,
+        .intf_sync = OT_VO_OUT_USER,
+        .bg_color = COLOR_RGB_BLACK,
+        .pix_format = OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420,
+        .disp_rect = {0, 0, 320, 480},
+        .image_size = {320, 480},
+        .vo_part_mode = OT_VO_PARTITION_MODE_SINGLE,
+        .dis_buf_len = 3,
+        .dst_dynamic_range = OT_DYNAMIC_RANGE_SDR8,
+        .vo_mode = VO_MODE_1MUX,
+        .compress_mode = OT_COMPRESS_MODE_NONE,
+        /* syncm iop intfb | vact vbb vfb | hact hbb hfb hmid | bvact bvbb bvfb | hpw vpw | idv ihs ivs
+         * 照 SDK sample_vo.c 的 MIPI 用户时序写法: hbb = hbp+hpw, vbb = vbp+vpw */
+        .sync_info = {0, 1, 1, 480, 22, 10, 320, 62, 120, 1, 1, 1, 1, 2, 2, 0, 0, 0},
+        .user_sync = {
+            .clk_reverse_en = TD_FALSE,
+            .op_mode = OT_OP_MODE_AUTO,
+            .auto_user_sync_info = { .pixel_clk = ST_PCLK_HZ },
+        },
+        .dev_frame_rate = SCR_VO_DEV_FRAME_RATE,
+    },
+    .tx_config = {
+        .intf_sync = OT_MIPI_TX_OUT_USER,
+        .cmd_count = ST_CMDS_VENDOR_N,
+        .cmd_info = g_st_cmds_vendor,
+        .combo_dev_cfg = {
+            .devno = 0,
+            .lane_id = {0, -1, -1, -1},
+            .out_mode = OUT_MODE_DSI_VIDEO,
+            .video_mode = BURST_MODE,
+            .out_format = OUT_FORMAT_RGB_24BIT,
+            .sync_info = { .hact = 320, .hfp = 120, .hbp = 60, .hpw = 2,
+                           .vact = 480, .vfp = 10,  .vbp = 20, .vpw = 2 },
+            .phy_data_rate = 550,
+            .pixel_clk = ST_PCLK_HZ / 1000,
+        },
+    },
+};
+
+/* 写一个 GPIO(编号 = 组*8+脚). 和 /gpioset 一样直接写 PL061 寄存器; 管脚复用(pinmux)必须已经是 GPIO 功能 */
+#define SCR_GPIO_BASE 0x11090000u
+static void scr_gpio_write(int num, int v)
+{
+    int mfd, g, p;
+    void *m;
+    if (num < 0) { return; }
+    g = num / 8; p = num % 8;
+    mfd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (mfd < 0) { return; }
+    m = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, SCR_GPIO_BASE + (unsigned)g * 0x1000u);
+    if (m != MAP_FAILED) {
+        *(volatile unsigned int *)((char *)m + 0x400) |= (1u << p);
+        *(volatile unsigned int *)((char *)m + ((1u << p) << 2)) = v ? (1u << p) : 0;
+        munmap(m, 0x1000);
+    }
+    close(mfd);
+}
+
+/* 商家上电时序: reset 高 50ms -> 低 50ms -> 高 120ms. 不接 RST 时这里什么都不做, 靠初始化里的 0x01 */
+static void st_power_on(void)
+{
+    if (g_scr_bl >= 0) { scr_gpio_write(g_scr_bl, 0); }   /* 初始化完再开背光, 免得白屏闪一下 */
+    if (g_scr_rst >= 0) {
+        scr_gpio_write(g_scr_rst, 1); usleep(50000);
+        scr_gpio_write(g_scr_rst, 0); usleep(50000);
+        scr_gpio_write(g_scr_rst, 1); usleep(120000);
+    }
+}
+static void st_power_off(void)
+{
+    if (g_scr_bl >= 0) { scr_gpio_write(g_scr_bl, 0); }
+    if (g_scr_rst >= 0) { scr_gpio_write(g_scr_rst, 0); }
+}
+
+static const sample_vo_mipi_tx_cfg *scr_cur_cfg(void)
+{
+    return g_scr_type ? &g_scr_cfg_st : &g_scr_cfg;
+}
+
+/* 按源通道宽高比把画面放进屏里(不拉伸), 可选旋转 90/270. 失败只打印 */
+static void scr_fit_chn(int src)
+{
+    const sample_vo_mipi_tx_cfg *c = scr_cur_cfg();
+    ot_vpss_chn_attr va;
+    ot_vo_chn_attr ca;
+    td_u32 sw, sh, dw = c->vo_config.image_size.width, dh = c->vo_config.image_size.height, w, h;
+    ot_vo_layer layer = c->vo_config.vo_layer;
+    td_s32 ret;
+
+    ret = ss_mpi_vo_set_chn_rotation(layer, 0, g_scr_rot == 90 ? OT_ROTATION_90 :
+                                     (g_scr_rot == 270 ? OT_ROTATION_270 : OT_ROTATION_0));
+    if (ret != TD_SUCCESS) { printf("[scr] rotation %d fail %#x\n", g_scr_rot, ret); }
+    if (ss_mpi_vpss_get_chn_attr(0, src, &va) != TD_SUCCESS || va.width == 0 || va.height == 0) { return; }
+    sw = va.width; sh = va.height;
+    if (g_scr_rot == 90 || g_scr_rot == 270) { td_u32 t = sw; sw = sh; sh = t; }
+    if ((td_u64)sw * dh > (td_u64)sh * dw) { w = dw; h = (td_u32)((td_u64)dw * sh / sw); }
+    else { h = dh; w = (td_u32)((td_u64)dh * sw / sh); }
+    w &= ~1u; h &= ~1u;
+    if (ss_mpi_vo_get_chn_attr(layer, 0, &ca) != TD_SUCCESS) { return; }
+    ca.rect.x = (td_s32)(((dw - w) / 2) & ~1u);
+    ca.rect.y = (td_s32)(((dh - h) / 2) & ~1u);
+    ca.rect.width = w; ca.rect.height = h;
+    ret = ss_mpi_vo_set_chn_attr(layer, 0, &ca);
+    printf("[scr] chn rect %d,%d %ux%u (src %ux%u rot %d) ret %#x\n",
+           ca.rect.x, ca.rect.y, w, h, va.width, va.height, g_scr_rot, ret);
+}
+
+/* 开屏: 上电/复位 -> 起 VO -> 起 mipi_tx(发初始化命令) -> 开背光 -> 把一个正在产帧的 VPSS 通道镜像到 VO.
  * 全程非致命: 任一步失败只打印, 不影响相机主流程. */
+/* 屏回读: 经 DSI 读屏的寄存器, 用来区分"链路/排线不通"和"初始化命令不对".
+ *   DCS 0x04 = 读显示 ID (3 字节), DCS 0x0A = 读电源模式 (正常点亮后应是 0x9C: 升压开/睡眠退出/显示开).
+ * 读得到 → 线是通的, 不亮就查初始化命令; 读不到 → 先查排线方向/接触/供电.
+ * **2026-11-29 写的时候没有屏, 没验证过**: 不确定视频模式下能不能回读; 不行的话要挪到 ENABLE 之前
+ * (改 sample_comm_mipi_tx.c 的初始化流程). 结果打在日志 [scr] 和 /getscr 的 id / pwr 字段. */
+static int scr_dcs_read(int fd, unsigned char dcs, unsigned char *out, int n)
+{
+    get_cmd_info_t g;
+    (td_void)memset_s(&g, sizeof(g), 0, sizeof(g));
+    g.devno = 0;
+    g.work_mode = MIPI_TX_WORK_MODE_LP;
+    g.lp_clk_en = 1;
+    g.data_type = 0x06;                 /* DCS read, 无参数 */
+    g.data_param = dcs;
+    g.get_data_size = (unsigned short)n;
+    g.get_data = out;
+    return ioctl(fd, OT_MIPI_TX_GET_CMD, &g);
+}
+
+static void scr_probe_id(void)
+{
+    unsigned char id[3] = { 0 }, pm = 0;
+    int fd = open(MIPI_TX_DEV_NAME, O_RDONLY), r1, r2;
+    if (fd < 0) { printf("[scr] 回读: 打不开 %s\n", MIPI_TX_DEV_NAME); return; }
+    r1 = scr_dcs_read(fd, 0x04, id, 3);
+    r2 = scr_dcs_read(fd, 0x0A, &pm, 1);
+    close(fd);
+    pthread_mutex_lock(&g_cfg_lock);
+    if (r1 == 0) { snprintf(g_scr_id, sizeof(g_scr_id), "%02x%02x%02x", id[0], id[1], id[2]); } else { g_scr_id[0] = '\0'; }
+    g_scr_pwr = (r2 == 0) ? pm : -1;
+    pthread_mutex_unlock(&g_cfg_lock);
+    printf("[scr] 回读: ID %s, 电源模式 %s%02x%s\n", r1 == 0 ? g_scr_id : "读不到", r2 == 0 ? "0x" : "", r2 == 0 ? pm : 0,
+           r2 == 0 ? (pm == 0x9C ? " (正常点亮)" : " (不是 0x9C, 屏没完全起来)") : "(读不到)");
+}
+
 static int cam_scr_start(void)
 {
     int ret, src;
+    const sample_vo_mipi_tx_cfg *c;
     if (g_scr_running) { return TD_SUCCESS; }
-    scr_power_on(g_scr_bright, g_scr_lr);
-    ret = sample_comm_vo_start_vo(&g_scr_cfg.vo_config);
-    if (ret != TD_SUCCESS) { printf("[scr] vo start fail %#x\n", ret); scr_power_off(); return ret; }
-    ret = sample_comm_start_mipi_tx(&g_scr_cfg.tx_config);
+    if (g_scr_type) {
+        g_scr_cfg_st.tx_config.cmd_info  = g_scr_init ? g_st_cmds_unlock : g_st_cmds_vendor;
+        g_scr_cfg_st.tx_config.cmd_count = g_scr_init ? ST_CMDS_UNLOCK_N : ST_CMDS_VENDOR_N;
+        st_power_on();
+    } else {
+        scr_power_on(g_scr_bright, g_scr_lr);
+    }
+    c = scr_cur_cfg();
+    ret = sample_comm_vo_start_vo(&c->vo_config);
+    if (ret != TD_SUCCESS) {
+        printf("[scr] vo start fail %#x\n", ret);
+        if (g_scr_type) { st_power_off(); } else { scr_power_off(); }
+        return ret;
+    }
+    ret = sample_comm_start_mipi_tx(&c->tx_config);
     if (ret != TD_SUCCESS) {
         printf("[scr] mipi_tx start fail %#x\n", ret);
-        sample_comm_vo_stop_vo(&g_scr_cfg.vo_config); scr_power_off(); return ret;
+        sample_comm_vo_stop_vo(&c->vo_config);
+        if (g_scr_type) { st_power_off(); } else { scr_power_off(); }
+        return ret;
     }
+    if (g_scr_type && g_scr_bl >= 0) { scr_gpio_write(g_scr_bl, g_scr_bright > 0); }
     /* ss_mpi_sys_bind 以"目的地(VO)"为键: 同一 VPSS 源可同时喂 venc 与 VO,
-     * 故此绑定不破坏原有 vpss->venc; VO 内部把源缩放到 800x480. */
+     * 故此绑定不破坏原有 vpss->venc; VO 内部把源缩放到屏的大小. */
     src = (g_scr_src >= 0 && g_scr_src < OT_VPSS_MAX_PHYS_CHN_NUM) ? g_scr_src : 2;
-    ret = sample_comm_vpss_bind_vo(0, src, g_scr_cfg.vo_config.vo_layer, 0);
+    if (g_scr_type) { scr_fit_chn(src); }
+    ret = sample_comm_vpss_bind_vo(0, src, c->vo_config.vo_layer, 0);
     if (ret != TD_SUCCESS) { printf("[scr] bind vpss%d->vo fail %#x (画面可能不出)\n", src, ret); }
     g_scr_running = 1;
-    printf("[scr] 4.3in DSI 800x480 up (src vpss chn %d, bright %d)\n", src, g_scr_bright);
+    scr_probe_id();
+    printf("[scr] %s up (src vpss chn %d, bright %d, init %d, rst %d, bl %d)\n",
+           g_scr_type ? "2.4in ST7796S 320x480" : "4.3in DSI 800x480",
+           src, g_scr_bright, g_scr_init, g_scr_rst, g_scr_bl);
     return TD_SUCCESS;
 }
 
 static void cam_scr_stop(void)
 {
     int src;
+    const sample_vo_mipi_tx_cfg *c = scr_cur_cfg();
     if (!g_scr_running) { return; }
     src = (g_scr_src >= 0 && g_scr_src < OT_VPSS_MAX_PHYS_CHN_NUM) ? g_scr_src : 2;
-    (td_void)sample_comm_vpss_un_bind_vo(0, src, g_scr_cfg.vo_config.vo_layer, 0);
-    sample_comm_stop_mipi_tx(g_scr_cfg.vo_config.vo_intf_type);
-    (td_void)sample_comm_vo_stop_vo(&g_scr_cfg.vo_config);
-    scr_power_off();
+    (td_void)sample_comm_vpss_un_bind_vo(0, src, c->vo_config.vo_layer, 0);
+    sample_comm_stop_mipi_tx(c->vo_config.vo_intf_type);
+    (td_void)sample_comm_vo_stop_vo(&c->vo_config);
+    if (g_scr_type) { st_power_off(); } else { scr_power_off(); }
     g_scr_running = 0;
+}
+
+/* 运行中改背光: 4.3 寸走 attiny PWM; ST7796 只有开关(转接板 BLK 脚) */
+static void scr_apply_bright(int bright)
+{
+    if (g_scr_type) { scr_gpio_write(g_scr_bl, bright > 0); }
+    else { scr_set_bright(bright); }
 }
 
 /* ===================== 对焦助手 (ISP AF 焦点统计) =====================
@@ -4331,10 +4768,216 @@ static long long cam_focus_value(void)
     return (long long)s;
 }
 
+/* ======================= GPS (NEO-6M, 经单片机 CN4 串口转发) =======================
+ * 单片机固件 >= 3 把 GPS 串口(9600 8N1)收到的字节原样存进 256 字节环形缓冲, mcu_thread 每 20ms
+ * 经 I2C 取走(寄存器 0x20 可读字节数, 0x22 数据窗口), 交给 gps_feed(). 这里只认 NMEA 的
+ * RMC(时间/日期/经纬度/速度/航向/是否定位) 和 GGA(定位质量/卫星数/海拔), 校验和不对的整句丢掉.
+ * 用途: (1) 定位后对时: 系统时间早于 2023 或和 GPS 差 2 秒以上就改, 最多 60 秒改一次;
+ *       (2) 录像 moov 里写 (c)xyz 位置(ISO 6709); (3) OSD 第二行显示坐标(对焦叠加开着时让给对焦值);
+ *       (4) /gps 状态, /gpsfeed?s=<NMEA> 手动喂一句(没接 GPS 时测试用).
+ * 精度: RMC 在整秒后零点几秒才发完, 再加 20ms 轮询, 对出来的时间有零点几秒误差, 给文件日期够用.
+ * 冷启动后头十几分钟 GPS 可能还没收到闰秒参数, 时间差几秒; 收到后差值超过 2 秒会再纠正一次. */
+#include <math.h>
+#include <errno.h>
+#define GPS_LINE_MAX 100
+#define GPS_STALE_S  5.0           /* 这么久没收到 RMC 就当没信号/没接 */
+
+typedef struct {
+    double rmc_mono, gga_mono;     /* 最近一次收到 RMC/GGA 的单调时钟, 0 = 从没收到 */
+    int fix;                       /* RMC 状态 A */
+    int q, sats;                   /* GGA: 定位质量 0 无 1 GPS 2 差分; 卫星数 */
+    double lat, lon, alt;          /* 度 (南/西为负), 米 */
+    double kmh, course;
+    long long utc;                 /* RMC 里的 UTC 时间, 0 = 没有 */
+    double fix_mono;               /* 最近一次定位有效的时刻 */
+} gps_state;
+
+static gps_state g_gps;
+static pthread_mutex_t g_gps_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_gps_feed_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned int g_gps_bytes = 0, g_gps_ok = 0, g_gps_bad = 0, g_gps_ovf = 0, g_gps_nset = 0;
+static char g_gps_line[GPS_LINE_MAX];
+static int g_gps_llen = -1;        /* -1 = 等 '$' */
+static char g_gps_tmsg[96] = "";   /* 最近一次对时/拒绝对时的说明 */
+
+static double gps_mono(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int gps_hexv(int c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    return -1;
+}
+
+/* 按逗号切开, 保留空字段 (strtok 会跳过空字段, 不能用) */
+static int gps_split(char *s, char **f, int maxf)
+{
+    int n = 0;
+    f[n++] = s;
+    for (; *s && n < maxf; s++) {
+        if (*s == ',') { *s = '\0'; f[n++] = s + 1; }
+    }
+    return n;
+}
+
+/* ddmm.mmmm + 半球 -> 度. 返回 0 = 字段空/不对 */
+static int gps_deg(const char *v, const char *h, int maxdeg, double *out)
+{
+    double x, d;
+    if (!v[0] || !h[0]) { return 0; }
+    x = atof(v);
+    d = floor(x / 100.0);
+    x = d + (x - d * 100.0) / 60.0;
+    if (x > maxdeg || x < 0) { return 0; }
+    if (h[0] == 'S' || h[0] == 'W') { x = -x; }
+    else if (h[0] != 'N' && h[0] != 'E') { return 0; }
+    *out = x;
+    return 1;
+}
+
+/* 用 GPS 时间对系统时钟. utc = RMC 里的时间(整秒), rx = 收到那句时的单调时钟 */
+static void gps_try_settime(long long utc, double rx)
+{
+    static double last_set = -1e9;
+    struct timeval tv;
+    double now_m = gps_mono(), sys, gps;
+    if (!g_gps_time_en) { return; }
+    if (utc < 1700000000LL) {                 /* 2023-11 以前: 多半是 GPS 周数翻转之类的错日期, 不信 */
+        snprintf(g_gps_tmsg, sizeof(g_gps_tmsg), "GPS 日期不对 (%lld), 没用它对时", utc);
+        return;
+    }
+    gettimeofday(&tv, TD_NULL);
+    sys = (double)tv.tv_sec + tv.tv_usec / 1e6;
+    gps = (double)utc + (now_m - rx);
+    if (fabs(sys - gps) < 2.0) { return; }
+    if (now_m - last_set < 60.0 && sys > 1700000000.0) { return; }
+    tv.tv_sec = (time_t)gps;
+    tv.tv_usec = (suseconds_t)((gps - floor(gps)) * 1e6);
+    if (settimeofday(&tv, TD_NULL) == 0) {
+        g_gps_nset++;
+        snprintf(g_gps_tmsg, sizeof(g_gps_tmsg), "已用 GPS 对时 %u 次, 最近一次改了 %.1f 秒", g_gps_nset, gps - sys);
+        printf("[gps] 对时: 系统时间改了 %.1f 秒\n", gps - sys);
+    } else {
+        snprintf(g_gps_tmsg, sizeof(g_gps_tmsg), "对时失败: %s", strerror(errno));
+    }
+    last_set = now_m;
+}
+
+/* 处理一句 (s 是 '$' 之后、换行之前的部分, 含 *hh). 返回 1 = 有可用的 RMC 时间, 时间放 *utc */
+static int gps_sentence(char *s, long long *utc)
+{
+    char *star = strchr(s, '*'), *f[24];
+    unsigned char ck = 0;
+    const char *p;
+    int n, h1, h2, ret = 0;
+    double now = gps_mono();
+    if (star == TD_NULL || (h1 = gps_hexv(star[1])) < 0 || (h2 = gps_hexv(star[2])) < 0) { g_gps_bad++; return 0; }
+    for (p = s; p < star; p++) { ck ^= (unsigned char)*p; }
+    if (ck != (unsigned char)((h1 << 4) | h2)) { g_gps_bad++; return 0; }
+    *star = '\0';
+    g_gps_ok++;
+    n = gps_split(s, f, 24);
+    if (strlen(f[0]) != 5) { return 0; }
+    if (!strcmp(f[0] + 2, "RMC") && n >= 10) {
+        /* $xxRMC,hhmmss.ss,A,ddmm.mmmm,N,dddmm.mmmm,E,节,航向,ddmmyy,... */
+        int hh, mi, ss, dd, mo, yy;
+        double la, lo;
+        long long t = 0;
+        if (sscanf(f[1], "%2d%2d%2d", &hh, &mi, &ss) == 3 && strlen(f[9]) == 6 &&
+            sscanf(f[9], "%2d%2d%2d", &dd, &mo, &yy) == 3 && mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31) {
+            struct tm tm;
+            memset(&tm, 0, sizeof(tm));
+            tm.tm_year = yy + 100; tm.tm_mon = mo - 1; tm.tm_mday = dd;
+            tm.tm_hour = hh; tm.tm_min = mi; tm.tm_sec = ss;
+            t = (long long)timegm(&tm);
+        }
+        pthread_mutex_lock(&g_gps_lock);
+        g_gps.rmc_mono = now;
+        g_gps.utc = t;
+        g_gps.fix = (f[2][0] == 'A') && gps_deg(f[3], f[4], 90, &la) && gps_deg(f[5], f[6], 180, &lo);
+        if (g_gps.fix) {
+            g_gps.lat = la; g_gps.lon = lo;
+            g_gps.kmh = f[7][0] ? atof(f[7]) * 1.852 : 0;
+            g_gps.course = f[8][0] ? atof(f[8]) : 0;
+            g_gps.fix_mono = now;
+        }
+        if (g_gps.fix && t > 0) { *utc = t; ret = 1; }
+        pthread_mutex_unlock(&g_gps_lock);
+    } else if (!strcmp(f[0] + 2, "GGA") && n >= 10) {
+        /* $xxGGA,时间,纬度,N,经度,E,质量,卫星数,HDOP,海拔,M,... */
+        pthread_mutex_lock(&g_gps_lock);
+        g_gps.gga_mono = now;
+        g_gps.q = atoi(f[6]);
+        g_gps.sats = atoi(f[7]);
+        if (g_gps.q > 0 && f[9][0]) { g_gps.alt = atof(f[9]); }
+        pthread_mutex_unlock(&g_gps_lock);
+    }
+    return ret;
+}
+
+/* 喂原始字节 (单片机转发来的, 或 /gpsfeed 手动喂的) */
+static void gps_feed(const unsigned char *p, int n)
+{
+    int i;
+    pthread_mutex_lock(&g_gps_feed_lock);
+    g_gps_bytes += (unsigned int)n;
+    for (i = 0; i < n; i++) {
+        int c = p[i];
+        if (c == '$') { g_gps_llen = 0; continue; }
+        if (g_gps_llen < 0) { continue; }
+        if (c == '\r' || c == '\n') {
+            long long utc = 0;
+            if (g_gps_llen > 0) {
+                g_gps_line[g_gps_llen] = '\0';
+                if (gps_sentence(g_gps_line, &utc)) { gps_try_settime(utc, gps_mono()); }
+            }
+            g_gps_llen = -1;
+        } else if (g_gps_llen < GPS_LINE_MAX - 1) {
+            g_gps_line[g_gps_llen++] = (char)c;
+        } else {
+            g_gps_llen = -1;           /* 太长, 不是正常的 NMEA */
+            g_gps_bad++;
+        }
+    }
+    pthread_mutex_unlock(&g_gps_feed_lock);
+}
+
+/* 现在有没有有效定位; 有就把位置拷出来 */
+static int gps_fix_now(double *lat, double *lon, double *alt)
+{
+    int ok;
+    pthread_mutex_lock(&g_gps_lock);
+    ok = g_gps.fix && g_gps.fix_mono > 0 && (gps_mono() - g_gps.fix_mono) < GPS_STALE_S;
+    if (ok) {
+        if (lat) { *lat = g_gps.lat; }
+        if (lon) { *lon = g_gps.lon; }
+        if (alt) { *alt = g_gps.alt; }
+    }
+    pthread_mutex_unlock(&g_gps_lock);
+    return ok;
+}
+
+/* OSD 用的坐标文字, 最多 18 个字符: "53.3850N 6.2570W". 没定位返回 0 */
+static int gps_osd_text(char *buf, int cap)
+{
+    double la, lo;
+    if (!gps_fix_now(&la, &lo, TD_NULL)) { return 0; }
+    snprintf(buf, (size_t)cap, "%.4f%c %.4f%c", fabs(la), la < 0 ? 'S' : 'N', fabs(lo), lo < 0 ? 'W' : 'E');
+    return 1;
+}
+/* ======================= GPS 结束 ======================= */
+
 /* ===================== OSD 时间戳水印 (MPP region overlay) =====================
  * ARGB1555 overlay 贴到 venc chn0(主4K) + chn2(预览) 左上角, 每秒刷新. 8x16 字体放大 OSD_SCALE 倍. */
-/* 8x16 1-bit font: '0'-'9' '-' ':' ' ' (DejaVuSansMono-Bold, idx: 0-9=digits,10='-',11=':',12=' ') */
-static const unsigned char g_osd_font[13][16] = {
+/* 8x16 1-bit font: '0'-'9' '-' ':' ' ' (DejaVuSansMono-Bold, idx: 0-9=digits,10='-',11=':',12=' ')
+ * 13..17 = '.' 'N' 'S' 'E' 'W' (GPS 坐标用, 抄自 g_txt_font) */
+static const unsigned char g_osd_font[18][16] = {
   {0x00,0x00,0x38,0x6c,0xc6,0xc6,0xd6,0xd6,0xc6,0xc6,0xc6,0x6c,0x38,0x00,0x00,0x00}, /* '0' */
   {0x00,0x00,0x78,0xd8,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0xfe,0x00,0x00,0x00}, /* '1' */
   {0x00,0x00,0x78,0x8c,0x0e,0x0e,0x0e,0x1c,0x18,0x38,0x70,0xe0,0xfe,0x00,0x00,0x00}, /* '2' */
@@ -4348,6 +4991,11 @@ static const unsigned char g_osd_font[13][16] = {
   {0x00,0x00,0x00,0x00,0x00,0x7c,0x7c,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* '-' */
   {0x00,0x00,0x00,0x00,0x38,0x38,0x38,0x00,0x00,0x38,0x38,0x38,0x00,0x00,0x00,0x00}, /* ':' */
   {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* space */
+  {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x18,0x00,0x00,0x00}, /* '.' */
+  {0x00,0x00,0x00,0x63,0x73,0x73,0x73,0x7b,0x6b,0x6f,0x6f,0x67,0x67,0x00,0x00,0x00}, /* 'N' */
+  {0x00,0x00,0x00,0x3c,0x62,0x60,0x70,0x7c,0x1e,0x07,0x07,0x46,0x3c,0x00,0x00,0x00}, /* 'S' */
+  {0x00,0x00,0x00,0x7f,0x60,0x60,0x60,0x7e,0x60,0x60,0x60,0x60,0x7f,0x00,0x00,0x00}, /* 'E' */
+  {0x00,0x00,0x00,0xc1,0xc3,0xc3,0xdb,0xdb,0x5f,0x7f,0x77,0x76,0x66,0x00,0x00,0x00}, /* 'W' */
 };
 #define OSD_HANDLE 0
 #define OSD_SCALE  3
@@ -4372,6 +5020,11 @@ static int cam_osd_gidx(char c)
     if (c >= '0' && c <= '9') { return c - '0'; }
     if (c == '-') { return 10; }
     if (c == ':') { return 11; }
+    if (c == '.') { return 13; }
+    if (c == 'N') { return 14; }
+    if (c == 'S') { return 15; }
+    if (c == 'E') { return 16; }
+    if (c == 'W') { return 17; }
     return 12; /* space / unknown */
 }
 
@@ -4481,6 +5134,9 @@ static void cam_osd_update(void)
         cam_osd_blit(base, stride, buf, 0, OSD_L2_Y, 0xFFFF);
         frac = (g_focus_peak > 0) ? (double)fv / (double)g_focus_peak : 0.0;
         cam_osd_bar(base, stride, 0, OSD_BAR_Y, OSD_W, OSD_BAR_H, frac);
+    } else if (g_osd_gps_en && gps_osd_text(buf, sizeof(buf))) {   /* 第二行: GPS 坐标 */
+        cam_osd_blit(base, stride, buf, 2, OSD_L2_Y + 2, 0x8000);
+        cam_osd_blit(base, stride, buf, 0, OSD_L2_Y, 0xFFFF);
     }
     (td_void)ss_mpi_rgn_update_canvas(OSD_HANDLE);
 
@@ -4719,6 +5375,21 @@ static void cam_http_exec(int fd, const char *req)
     free(out);
 }
 
+/* 存储卡有问题时给顶栏的一句话, 没问题返回 "" (定义在 SD 卡模块里) */
+static const char *cam_sd_alert(void);
+
+/* 网页关机: /poweroff?yes=1. 真正的收尾(停录像/卸卡)和通知单片机断电在 mcu_thread 里做 */
+static void cam_http_poweroff(int fd, const char *req)
+{
+    char v[8] = "";
+    cam_qparam(req, "yes", v, sizeof(v));
+    if (atoi(v) != 1) { cam_http_text(fd, "需要 yes=1 确认"); return; }
+    if (!g_mcu_ok || g_mcu_fw < 2) { cam_http_text(fd, "没有检测到电源板, 不能由相机断电"); return; }
+    if (g_mcu_off_stage) { cam_http_text(fd, "已经在关机了"); return; }
+    g_mcu_off_req = 1;
+    cam_http_text(fd, "正在关机: 停止录像、卸载存储卡, 然后断电");
+}
+
 static void cam_http_info(int fd)
 {
     char body[1024], load[64] = "0.00 0.00 0.00", ip[32] = "", kern[96] = "", temps[16] = "null";
@@ -4752,11 +5423,74 @@ static void cam_http_info(int fd)
     int n = snprintf(body, sizeof(body),
         "{\"temp\":%s,\"cpumhz\":%ld,\"memtotal\":%ld,\"memavail\":%ld,\"uptime\":%.0f,\"load\":\"%s\","
         "\"f0\":%.1f,\"k0\":%.1f,\"f1\":%.1f,\"k1\":%.1f,\"f2\":%.1f,\"k2\":%.1f,"
-        "\"ip\":\"%s\",\"mmz\":\"%s\",\"kern\":\"%s\"}",
+        "\"ip\":\"%s\",\"mmz\":\"%s\",\"kern\":\"%s\",\"rec\":%d,\"mcu\":%d,"
+        "\"mcufw\":%d,\"vbat\":%d,\"pwr\":%d,\"off\":%d,\"sdalert\":\"%s\",\"flip\":%d,\"vrc\":%d,\"vmbps\":%d,"
+        "\"gfix\":%d}",
         temps, (freq > 0) ? freq / 1000 : 0, memtotal, memavail, uptime, load,
         g_enc_fps[0], g_enc_kbps[0], g_enc_fps[1], g_enc_kbps[1], g_enc_fps[2], g_enc_kbps[2],
-        ip, mmzs, kern);
+        ip, mmzs, kern, g_rec_on, g_mcu_ok,
+        g_mcu_ok ? g_mcu_fw : 0, g_mcu_ok ? g_mcu_vbat : 0, g_mcu_ok ? g_mcu_pwrst : 0, g_mcu_off_stage, cam_sd_alert(), g_img_flip, g_venc_rc, g_venc_mbps,
+        gps_fix_now(TD_NULL, TD_NULL, TD_NULL));
     cam_http_body(fd, "application/json", body, n);
+}
+
+/* GET /gps -> GPS 状态 JSON */
+static void cam_http_gps(int fd)
+{
+    char j[768], ut[32] = "";
+    gps_state g;
+    double now = gps_mono(), age;
+    int n, fix;
+    pthread_mutex_lock(&g_gps_lock);
+    g = g_gps;
+    pthread_mutex_unlock(&g_gps_lock);
+    age = g.rmc_mono > 0 ? now - g.rmc_mono : -1;
+    fix = g.fix && g.fix_mono > 0 && (now - g.fix_mono) < GPS_STALE_S;
+    if (g.utc > 0) {
+        time_t t = (time_t)g.utc; struct tm tm;
+        gmtime_r(&t, &tm);
+        strftime(ut, sizeof(ut), "%Y-%m-%d %H:%M:%S", &tm);
+    }
+    n = snprintf(j, sizeof(j),
+        "{\"mcu\":%d,\"mcufw\":%d,\"bytes\":%u,\"ok\":%u,\"bad\":%u,\"ovf\":%u,\"age\":%.1f,"
+        "\"fix\":%d,\"q\":%d,\"sats\":%d,\"lat\":%.6f,\"lon\":%.6f,\"alt\":%.1f,\"kmh\":%.1f,\"course\":%.1f,"
+        "\"utc\":\"%s\",\"timeen\":%d,\"osd\":%d,\"nset\":%u,\"tmsg\":\"%s\"}",
+        g_mcu_ok, g_mcu_ok ? g_mcu_fw : 0, g_gps_bytes, g_gps_ok, g_gps_bad, g_gps_ovf, age,
+        fix, g.q, g.sats, g.lat, g.lon, g.alt, g.kmh, g.course,
+        ut, g_gps_time_en, g_osd_gps_en, g_gps_nset, g_gps_tmsg);
+    cam_http_body(fd, "application/json", j, n);
+}
+
+/* GET /gpsfeed?s=<一句 NMEA, url 编码> -> 当作 GPS 收到的喂进去 (没接 GPS 时测试解析/对时/录像位置) */
+static void cam_http_gpsfeed(int fd, const char *req)
+{
+    char v[256], d[256];
+    const char *q = strstr(req, "s=");
+    const char *e;
+    int len;
+    if (q == TD_NULL) { cam_http_text(fd, "need s="); return; }
+    q += 2;
+    e = q;
+    while (*e && *e != ' ' && *e != '&' && *e != '\r' && *e != '\n') { e++; }
+    len = (int)(e - q);
+    if (len <= 0 || len >= (int)sizeof(v)) { cam_http_text(fd, "bad s"); return; }
+    cam_url_decode(q, len, d, (int)sizeof(d) - 2);
+    len = (int)strlen(d);
+    d[len++] = '\r'; d[len++] = '\n';
+    gps_feed((const unsigned char *)d, len);
+    cam_http_text(fd, "ok");
+}
+
+/* GET /setgps?time=0|1&osd=0|1 */
+static void cam_http_setgps(int fd, const char *req)
+{
+    char v[8];
+    pthread_mutex_lock(&g_cfg_lock);
+    if (cam_qparam(req, "time", v, sizeof(v)) && v[0]) { g_gps_time_en = atoi(v) ? 1 : 0; }
+    if (cam_qparam(req, "osd", v, sizeof(v)) && v[0]) { g_osd_gps_en = atoi(v) ? 1 : 0; }
+    pthread_mutex_unlock(&g_cfg_lock);
+    cam_cfg_save();
+    cam_http_text(fd, "ok");
 }
 
 static void cam_http_gettime(int fd)
@@ -4839,10 +5573,12 @@ static void cam_http_setnet(int fd, const char *req)
 
 static void cam_http_getscr(int fd)
 {
-    char j[160]; int n;
+    char j[320]; int n;
     pthread_mutex_lock(&g_cfg_lock);
-    n = snprintf(j, sizeof(j), "{\"en\":%d,\"bright\":%d,\"src\":%d,\"lr\":%d,\"run\":%d}",
-                 g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_scr_running);
+    n = snprintf(j, sizeof(j), "{\"en\":%d,\"bright\":%d,\"src\":%d,\"lr\":%d,\"run\":%d,"
+                 "\"type\":%d,\"rst\":%d,\"bl\":%d,\"rot\":%d,\"init\":%d,\"id\":\"%s\",\"pwr\":%d}",
+                 g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_scr_running,
+                 g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_scr_id, g_scr_pwr);
     pthread_mutex_unlock(&g_cfg_lock);
     cam_http_body(fd, "application/json", j, n);
 }
@@ -4851,18 +5587,31 @@ static void cam_http_setscr(int fd, const char *req)
 {
     char v[16];
     int en = g_scr_en, bright = g_scr_bright, src = g_scr_src, lr = g_scr_lr;
+    int type = g_scr_type, rst = g_scr_rst, bl = g_scr_bl, rot = g_scr_rot, init = g_scr_init, hw;
     if (cam_qparam(req, "en", v, sizeof(v)))     { en = atoi(v) ? 1 : 0; }
+    if (cam_qparam(req, "type", v, sizeof(v)))   { type = atoi(v) ? 1 : 0; }
+    if (cam_qparam(req, "rst", v, sizeof(v)))    { rst = atoi(v); if (rst < -1 || rst > 255) { rst = -1; } }
+    if (cam_qparam(req, "bl", v, sizeof(v)))     { bl = atoi(v); if (bl < -1 || bl > 255) { bl = -1; } }
+    if (cam_qparam(req, "rot", v, sizeof(v)))    { rot = atoi(v); if (rot != 90 && rot != 270) { rot = 0; } }
+    if (cam_qparam(req, "init", v, sizeof(v)))   { init = atoi(v) ? 1 : 0; }
     if (cam_qparam(req, "bright", v, sizeof(v))) { bright = atoi(v); if (bright < 0) { bright = 0; } if (bright > 255) { bright = 255; } }
     if (cam_qparam(req, "src", v, sizeof(v)))    { src = atoi(v); if (src < 0 || src >= OT_VPSS_MAX_PHYS_CHN_NUM) { src = 2; } }
     if (cam_qparam(req, "lr", v, sizeof(v)))     { lr = atoi(v) ? 1 : 0; }
     pthread_mutex_lock(&g_cfg_lock);
+    /* 屏型/引脚/初始化/来源/旋转变了, 要整个重开屏才生效 */
+    hw = (type != g_scr_type || rst != g_scr_rst || bl != g_scr_bl || rot != g_scr_rot ||
+          init != g_scr_init || src != g_scr_src || lr != g_scr_lr);
+    pthread_mutex_unlock(&g_cfg_lock);
+    if (hw && g_scr_running) { cam_scr_stop(); }     /* 用旧的屏型参数关 */
+    pthread_mutex_lock(&g_cfg_lock);
     g_scr_en = en; g_scr_bright = bright; g_scr_src = src; g_scr_lr = lr;
+    g_scr_type = type; g_scr_rst = rst; g_scr_bl = bl; g_scr_rot = rot; g_scr_init = init;
     pthread_mutex_unlock(&g_cfg_lock);
     cam_cfg_save();
-    /* 立即生效: 开->关 / 关->开 / 已开则至少更新背光(src/lr 改动下次开屏生效) */
+    /* 立即生效: 开->关 / 关->开 / 已开则更新背光 */
     if (en && !g_scr_running)      { cam_scr_start(); }
     else if (!en && g_scr_running) { cam_scr_stop(); }
-    else if (en && g_scr_running)  { scr_set_bright(bright); }
+    else if (en && g_scr_running)  { scr_apply_bright(bright); }
     cam_http_text(fd, "\xe5\xb7\xb2\xe4\xbf\x9d\xe5\xad\x98");  /* 已保存 */
 }
 
@@ -5109,6 +5858,125 @@ static int imx678_i2c_read(unsigned int reg)
     return (ret < 0) ? -1 : (int)rbuf[0];
 }
 
+static int imx678_i2c_write(unsigned int reg, unsigned int val)
+{
+    struct i2c_rdwr_ioctl_data xfer;
+    struct i2c_msg msg;
+    unsigned char wbuf[3];
+    int fd, ret;
+    fd = open("/dev/i2c-3", O_RDWR);
+    if (fd < 0) { return -1; }
+    wbuf[0] = (unsigned char)((reg >> 8) & 0xff);
+    wbuf[1] = (unsigned char)(reg & 0xff);
+    wbuf[2] = (unsigned char)(val & 0xff);
+    msg.addr = 0x1a; msg.flags = 0; msg.len = 3; msg.buf = wbuf;
+    xfer.msgs = &msg; xfer.nmsgs = 1;
+    ret = ioctl(fd, I2C_RDWR, &xfer);
+    close(fd);
+    return (ret < 0) ? -1 : 0;
+}
+
+/* 画面方向在传感器读出时就翻好: IMX678 0x3020 = HREVERSE(水平), 0x3021 = VREVERSE(垂直).
+ * (SDK 驱动 imx678_mirror_flip() 写的是 0x3030, 板上试过不对, 而且没挂到 pfn_mirror_flip 上.)
+ * 在传感器这一级翻, ISP 统计(对焦窗)、AI 检测、叠加层、所有码流和屏幕都是同一个方向, 坐标不用换算.
+ * 2026-11-29 板上实测: 运行中直接写即时生效, 颜色正常(拜耳顺序传感器自己处理了). */
+static void cam_img_flip_apply(void)
+{
+    int f = g_img_flip & 3, r1, r2;
+    r1 = imx678_i2c_write(0x3020, f & 1);
+    r2 = imx678_i2c_write(0x3021, (f >> 1) & 1);
+    printf("[img] 画面方向 %d (%s%s%s)%s\n", f, f == 0 ? "正常" : "", (f & 1) ? "水平镜像 " : "",
+           (f & 2) ? "垂直翻转" : "", (r1 || r2) ? " —— 写传感器失败" : "");
+}
+
+/* ---- 4K 主码流码率 ----
+ * CBR: 不管画面难易都按 g_venc_mbps 出; VBR: g_venc_mbps 是上限, 画面简单时自动降.
+ * VBR 参数按相机思路调: min_qp/min_i_qp 放低(画面简单时不封顶画质), chg_pos 90(码率到上限 90% 才开始加 qp).
+ * 硬件上限 OT_VENC_MAX_BITRATE = 160Mbps; 这里限 120, 卡实测写 22MB/s(=176Mbps) 留余量. */
+static int cam_venc_clamp_mbps(int m)
+{
+    if (m < 4) { m = 4; }
+    if (m > 120) { m = 120; }
+    return m;
+}
+
+static int cam_venc_apply_rc(void)
+{
+    ot_venc_chn_attr a;
+    ot_venc_rc_param rp;
+    td_u32 gop, st, sfr, dfr, kbps;
+    td_s32 r;
+    if ((r = ss_mpi_venc_get_chn_attr(0, &a)) != TD_SUCCESS) { printf("[venc] get_chn_attr 失败 %#x\n", r); return -1; }
+    if (a.rc_attr.rc_mode == OT_VENC_RC_MODE_H265_CBR) {
+        gop = a.rc_attr.h265_cbr.gop; st = a.rc_attr.h265_cbr.stats_time;
+        sfr = a.rc_attr.h265_cbr.src_frame_rate; dfr = a.rc_attr.h265_cbr.dst_frame_rate;
+    } else if (a.rc_attr.rc_mode == OT_VENC_RC_MODE_H265_VBR) {
+        gop = a.rc_attr.h265_vbr.gop; st = a.rc_attr.h265_vbr.stats_time;
+        sfr = a.rc_attr.h265_vbr.src_frame_rate; dfr = a.rc_attr.h265_vbr.dst_frame_rate;
+    } else {
+        printf("[venc] 主码流码控模式 %d 不认识, 不改\n", a.rc_attr.rc_mode); return -1;
+    }
+    kbps = (td_u32)cam_venc_clamp_mbps(g_venc_mbps) * 1024;
+    (td_void)memset_s(&a.rc_attr, sizeof(a.rc_attr), 0, sizeof(a.rc_attr));
+    if (g_venc_rc) {
+        a.rc_attr.rc_mode = OT_VENC_RC_MODE_H265_VBR;
+        a.rc_attr.h265_vbr.gop = gop; a.rc_attr.h265_vbr.stats_time = st;
+        a.rc_attr.h265_vbr.src_frame_rate = sfr; a.rc_attr.h265_vbr.dst_frame_rate = dfr;
+        a.rc_attr.h265_vbr.max_bit_rate = kbps;
+    } else {
+        a.rc_attr.rc_mode = OT_VENC_RC_MODE_H265_CBR;
+        a.rc_attr.h265_cbr.gop = gop; a.rc_attr.h265_cbr.stats_time = st;
+        a.rc_attr.h265_cbr.src_frame_rate = sfr; a.rc_attr.h265_cbr.dst_frame_rate = dfr;
+        a.rc_attr.h265_cbr.bit_rate = kbps;
+    }
+    if ((r = ss_mpi_venc_set_chn_attr(0, &a)) != TD_SUCCESS) { printf("[venc] set_chn_attr 失败 %#x\n", r); return -1; }
+    if (ss_mpi_venc_get_rc_param(0, &rp) == TD_SUCCESS) {
+        if (g_venc_rc) {
+            ot_venc_h265_vbr_param *v = &rp.h265_vbr_param;
+            printf("[venc] VBR 原参数 qp %u-%u iqp %u-%u chg_pos %d iprop %u-%u\n",
+                   v->min_qp, v->max_qp, v->min_i_qp, v->max_i_qp, v->chg_pos, v->min_i_proportion, v->max_i_proportion);
+            v->min_qp = 10; v->min_i_qp = 10;
+            if (v->max_qp > 45) { v->max_qp = 45; }
+            if (v->max_i_qp > 45) { v->max_i_qp = 45; }
+            v->chg_pos = 90;
+        } else {
+            ot_venc_h265_cbr_param *c = &rp.h265_cbr_param;
+            c->min_qp = 10; c->min_i_qp = 10;
+        }
+        if ((r = ss_mpi_venc_set_rc_param(0, &rp)) != TD_SUCCESS) { printf("[venc] set_rc_param 失败 %#x\n", r); }
+    }
+    printf("[venc] 4K 主码流: %s %d Mbps, %u fps, gop %u\n", g_venc_rc ? "VBR 上限" : "CBR", g_venc_mbps, dfr, gop);
+    return 0;
+}
+
+/* /setvenc?rc=0|1&mbps=4..120 : 运行中直接生效, 并存配置 */
+static void cam_http_setvenc(int fd, const char *req)
+{
+    char v[16] = "";
+    char msg[96];
+    pthread_mutex_lock(&g_cfg_lock);
+    if (cam_qparam(req, "rc", v, sizeof(v)) && v[0]) { g_venc_rc = atoi(v) ? 1 : 0; }
+    if (cam_qparam(req, "mbps", v, sizeof(v)) && v[0]) { g_venc_mbps = cam_venc_clamp_mbps(atoi(v)); }
+    pthread_mutex_unlock(&g_cfg_lock);
+    if (cam_venc_apply_rc() != 0) { cam_http_text(fd, "设置失败, 看日志 [venc]"); return; }
+    cam_cfg_save();
+    snprintf(msg, sizeof(msg), "已生效: %s %d Mbps", g_venc_rc ? "可变码率, 上限" : "恒定码率", g_venc_mbps);
+    cam_http_text(fd, msg);
+}
+
+/* /setflip?v=0..3: 0 正常 1 水平镜像 2 垂直翻转 3 转 180° */
+static void cam_http_setflip(int fd, const char *req)
+{
+    char v[8] = "";
+    if (!cam_qparam(req, "v", v, sizeof(v))) { cam_http_text(fd, "需要 v=0..3"); return; }
+    pthread_mutex_lock(&g_cfg_lock);
+    g_img_flip = atoi(v) & 3;
+    pthread_mutex_unlock(&g_cfg_lock);
+    cam_img_flip_apply();
+    cam_cfg_save();
+    cam_http_text(fd, "ok");
+}
+
 /* curated key IMX678 registers -> JSON map { "3028":10, ... } (names/desc live in the web UI) */
 static void cam_http_regs(int fd)
 {
@@ -5323,26 +6191,11 @@ static void cam_isp_apply(void)
     ot_mpi_isp_set_csc_attr(0, &csc);
 }
 
-/* save newest JPEG to SD (fallback /root) */
+/* 拍照存卡: 存 4K 原图到 SD 卡 (实现在 SD 模块里) */
+static void sd_save_photo(char *out, int cap);
 static void web_save_jpeg(char *out, int cap)
 {
-    char path[128];
-    int len;
-    FILE *f;
-    snprintf(path, sizeof(path), "/mnt/sd/imx678_%03d.jpg", g_web_save_cnt);
-    f = fopen(path, "wb");
-    if (f == TD_NULL) {
-        snprintf(path, sizeof(path), "/root/imx678_%03d.jpg", g_web_save_cnt);
-        f = fopen(path, "wb");
-    }
-    if (f == TD_NULL) { snprintf(out, cap, "save failed"); return; }
-    pthread_mutex_lock(&g_web_lock);
-    len = g_web_jlen;
-    if (len > 0) { fwrite(g_web_jpeg, 1, len, f); }
-    pthread_mutex_unlock(&g_web_lock);
-    fclose(f);
-    g_web_save_cnt++;
-    snprintf(out, cap, "saved %s", path);
+    sd_save_photo(out, cap);
 }
 
 /* drain any unread request bytes before close so the kernel sends FIN, not RST
@@ -5365,6 +6218,9 @@ static void cam_http_setnpu(int fd, const char *req);
 static void cam_http_models(int fd);
 static void cam_http_peak(int fd);
 static void cam_http_setpeak(int fd, const char *req);
+static void cam_http_sd(int fd, const char *req);
+static void rec_push(int sid, const ot_venc_stream *st);
+static void cam_sd_start(void);
 
 static void *web_client_thread(void *arg)
 {
@@ -5400,9 +6256,19 @@ static void *web_client_thread(void *arg)
                    strstr(req, "GET /exp") != TD_NULL || strstr(req, "GET /setexp") != TD_NULL ||
                    strstr(req, "GET /wb") != TD_NULL || strstr(req, "GET /setwb") != TD_NULL ||
                    strstr(req, "GET /zoom") != TD_NULL || strstr(req, "GET /setzoom") != TD_NULL ||
-                   strstr(req, "GET /exec") != TD_NULL) {
+                   strstr(req, "GET /exec") != TD_NULL || strstr(req, "GET /sd") != TD_NULL ||
+                   strstr(req, "GET /poweroff") != TD_NULL || strstr(req, "GET /setflip") != TD_NULL ||
+                   strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL) {
             if (!authed) {
                 cam_http_401(fd);
+            } else if (strstr(req, "GET /gpsfeed") != TD_NULL) {
+                cam_http_gpsfeed(fd, req);
+            } else if (strstr(req, "GET /gps") != TD_NULL) {
+                cam_http_gps(fd);
+            } else if (strstr(req, "GET /setgps") != TD_NULL) {
+                cam_http_setgps(fd, req);
+            } else if (strstr(req, "GET /sd") != TD_NULL) {     /* SD 卡: /sdinfo /sdls /sdget ... */
+                cam_http_sd(fd, req);
             } else if (strstr(req, "GET /snap4k") != TD_NULL) {
                 web_http_snap4k(fd, 0);
             } else if (strstr(req, "GET /down4k") != TD_NULL) {
@@ -5417,6 +6283,12 @@ static void *web_client_thread(void *arg)
                 web_http_snap(fd);
             } else if (strstr(req, "GET /info") != TD_NULL) {
                 cam_http_info(fd);
+            } else if (strstr(req, "GET /poweroff") != TD_NULL) {
+                cam_http_poweroff(fd, req);
+            } else if (strstr(req, "GET /setflip") != TD_NULL) {
+                cam_http_setflip(fd, req);
+            } else if (strstr(req, "GET /setvenc") != TD_NULL) {
+                cam_http_setvenc(fd, req);
             } else if (strstr(req, "GET /gettime") != TD_NULL) {
                 cam_http_gettime(fd);
             } else if (strstr(req, "GET /settime") != TD_NULL) {
@@ -5670,10 +6542,18 @@ static void *rtsp_stream_thread(void *arg)
     ot_venc_chn chn = g_rtsp_chn[sid];
     ot_venc_chn_status status;
     ot_venc_stream stream;
-    unsigned int tick = 90000 / 25;              /* ~25 fps */
+    /* 编码器码流缓冲在 MMZ 里, 用户态映射不带 cache(/proc/umap/venc venc_buf_cache=0), CPU 逐字节读极慢:
+     * 11-29 实测 4K 码率一过 ~26Mbps 这个线程就吃满一个核(97%), 码流缓冲堆满, 编码器丢帧(30fps 掉到 11).
+     * 所以每帧先整块 memcpy 到普通内存(cbuf), 找起始码/RTP 分包/录像入队都读这份拷贝. */
+    unsigned char *cbuf = TD_NULL;
+    size_t ccap = 0;
+    ot_venc_pack *cpk = TD_NULL;
+    td_u32 cpk_cap = 0;
 
     while (g_sample_venc_exit == TD_FALSE) {
         td_u32 pi;
+        size_t need = 0, co = 0;
+        ot_venc_stream cst;
         if (ss_mpi_venc_query_status(chn, &status) != TD_SUCCESS) { usleep(20000); continue; }
         if (status.cur_packs == 0) { usleep(4000); continue; }
         (td_void)memset_s(&stream, sizeof(stream), 0, sizeof(stream));
@@ -5681,17 +6561,42 @@ static void *rtsp_stream_thread(void *arg)
         if (stream.pack == TD_NULL) { usleep(4000); continue; }
         stream.pack_cnt = status.cur_packs;
         if (ss_mpi_venc_get_stream(chn, &stream, 200) != TD_SUCCESS) { free(stream.pack); usleep(4000); continue; }
-        g_rtsp_ts[sid] += tick;
-        g_enc_frames[sid]++;
-        for (pi = 0; pi < stream.pack_cnt; pi++) {
-            ot_venc_pack *pk = &stream.pack[pi];
-            g_enc_bytes[sid] += (unsigned long)(pk->len - pk->offset);
-            rtsp_process_pack(sid, pk->addr + pk->offset, (int)(pk->len - pk->offset),
-                (int)pk->is_frame_end, g_rtsp_ts[sid]);
+        for (pi = 0; pi < stream.pack_cnt; pi++) { need += (size_t)(stream.pack[pi].len - stream.pack[pi].offset); }
+        if (need > ccap) {
+            unsigned char *nb = (unsigned char *)realloc(cbuf, need + 256 * 1024);
+            if (nb == TD_NULL) { ss_mpi_venc_release_stream(chn, &stream); free(stream.pack); continue; }
+            cbuf = nb; ccap = need + 256 * 1024;
         }
-        ss_mpi_venc_release_stream(chn, &stream);
+        if (stream.pack_cnt > cpk_cap) {
+            ot_venc_pack *np = (ot_venc_pack *)realloc(cpk, sizeof(ot_venc_pack) * stream.pack_cnt);
+            if (np == TD_NULL) { ss_mpi_venc_release_stream(chn, &stream); free(stream.pack); continue; }
+            cpk = np; cpk_cap = stream.pack_cnt;
+        }
+        for (pi = 0; pi < stream.pack_cnt; pi++) {
+            td_u32 l = stream.pack[pi].len - stream.pack[pi].offset;
+            memcpy(cbuf + co, stream.pack[pi].addr + stream.pack[pi].offset, l);
+            cpk[pi] = stream.pack[pi];
+            cpk[pi].addr = cbuf + co;
+            cpk[pi].offset = 0;
+            cpk[pi].len = l;
+            co += l;
+        }
+        cst = stream;
+        cst.pack = cpk;
+        ss_mpi_venc_release_stream(chn, &stream);   /* 拷完就还给编码器 */
         free(stream.pack);
+        /* RTP 时间戳用编码器给的 pts(微秒 -> 90kHz), 不再假设固定帧率 (以前写死 25fps, sensor 改 30fps 后会变慢放) */
+        g_rtsp_ts[sid] = (unsigned int)((cst.pack[0].pts * 9) / 100);
+        g_enc_frames[sid]++;
+        for (pi = 0; pi < cst.pack_cnt; pi++) {
+            ot_venc_pack *pk = &cst.pack[pi];
+            g_enc_bytes[sid] += (unsigned long)pk->len;
+            rtsp_process_pack(sid, pk->addr, (int)pk->len, (int)pk->is_frame_end, g_rtsp_ts[sid]);
+        }
+        rec_push(sid, &cst);                       /* 在录就复制一份进录像队列 (不做 IO) */
     }
+    free(cbuf);
+    free(cpk);
     return TD_NULL;
 }
 
@@ -5847,9 +6752,9 @@ static td_s32 rtsp_start_chn(ot_vpss_grp vpss_grp, int vpss_chn, ot_venc_chn ven
     sample_comm_venc_chn_param chn_param = {0};
     ot_venc_start_param recv_param = {0};
 
-    chn_param.frame_rate = 25;
+    chn_param.frame_rate = 30;      /* sensor 11-29 起真 30fps (以前 VMAX 写错只有 20.4) */
     chn_param.stats_time = 2;
-    chn_param.gop = 50;
+    chn_param.gop = 60;             /* 2 秒一个关键帧 */
     chn_param.venc_size.width = sz->width;
     chn_param.venc_size.height = sz->height;
     chn_param.size = pic_enum;
@@ -5858,6 +6763,7 @@ static td_s32 rtsp_start_chn(ot_vpss_grp vpss_grp, int vpss_chn, ot_venc_chn ven
     chn_param.type = type;
     chn_param.rc_mode = SAMPLE_RC_CBR;
     if ((ret = sample_comm_venc_start(venc_chn, &chn_param)) != TD_SUCCESS) { return ret; }
+    if (venc_chn == 0) { cam_venc_apply_rc(); }
     if ((ret = sample_comm_vpss_bind_venc(vpss_grp, vpss_chn, venc_chn)) != TD_SUCCESS) { return ret; }
     recv_param.recv_pic_num = -1;
     ss_mpi_venc_start_chn(venc_chn, &recv_param);
@@ -5982,6 +6888,1266 @@ static void *rtsp_listen_thread(void *arg)
     close(listen_fd);
     return TD_NULL;
 }
+
+/* ================= SD 卡: 自动挂载 / 拍照存卡 / MP4 录像 (2026-11-24) =================
+ * 卡在 SDIO0 上 (mmcblk0)。根文件系统是只读 jffs2, 建不了 /mnt/sd, 所以挂到 /tmp/sd
+ * (/tmp 是 tmpfs, 随便建目录)。照片和录像都放 /tmp/sd/DCIM。
+ * 文件名用序号 IMG_0001.jpg / VID_0001.mp4, 不用时间: 板子没有 RTC, 开机时钟是 1970,
+ * 用时间命名重启后会重名、排序也乱。序号在挂卡时扫一遍目录, 取最大值 +1。
+ *
+ * 录像流程:
+ *   rtsp_stream_thread 每拿到一帧 -> rec_push() 复制进内存队列 (只 memcpy, 不碰卡)
+ *   rec_writer_thread 从队列取帧 -> Annex-B 转成 MP4 要的 "4 字节长度 + NAL" -> 写进 mdat,
+ *   同时记下每帧的大小 / 文件位置 / 时间戳 / 是否关键帧; 关文件时在末尾补 moov。
+ *   写卡偶尔会卡几百毫秒, 放在编码线程里会把 RTSP 也拖卡, 所以单独一个线程。
+ *   队列超过 REC_QMAX 就丢帧, 并且一直丢到下一个关键帧 (半个 GOP 的花屏比少几秒更难看)。
+ * 已知代价: 断电或拔卡时, 正在写的那一段没有 moov, 播放器打不开; 之前已经关掉的段不受影响。
+ * ======================================================================================= */
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/statvfs.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <fcntl.h>
+
+#define SD_MNT "/tmp/sd"
+#define SD_DIR "/tmp/sd/DCIM"
+#define REC_QMAX (24L * 1024 * 1024)             /* 4K 流约 1.2MB/s, 24MB ≈ 20 秒的缓冲 */
+#define REC_MIN_FREE_MB 400                      /* 剩余低于这个就删旧录像 / 停录 */
+#define REC_MAX_BYTES (3500LL * 1024 * 1024)     /* FAT32 单文件上限 4GB, 留余量 */
+
+static pthread_mutex_t g_sd_lock = PTHREAD_MUTEX_INITIALIZER;   /* 挂载 / 卸载 / 格式化互斥 */
+static volatile int g_sd_present = 0;   /* /sys/block/mmcblk0 存在 = 卡插着 */
+static volatile int g_sd_mounted = 0;
+static volatile int g_sd_busy = 0;      /* 正在格式化, 监视线程别去挂 */
+static volatile int g_sd_bad = 0;       /* 这张卡挂不上(格式不认), 拔掉前不再重试 */
+static char g_sd_fs[8] = "";
+static char g_sd_err[128] = "";
+static char g_sd_note[128] = "";     /* 不算错误的提示 (比如"上次有错误, 已自动修复"), 不会被开始录像清掉 */
+static int g_sd_next_img = 1, g_sd_next_vid = 1;
+static pthread_mutex_t g_sd_name_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- 录像队列 ---- */
+typedef struct rec_frame {
+    struct rec_frame *next;
+    int len;
+    int key;
+    unsigned long long pts;     /* 微秒, 来自编码器 */
+    unsigned char data[];
+} rec_frame;
+
+static pthread_mutex_t g_rec_qlock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_rec_qcond = PTHREAD_COND_INITIALIZER;
+static rec_frame *g_rec_qhead = TD_NULL, *g_rec_qtail = TD_NULL;
+static long g_rec_qbytes = 0;
+static volatile int g_rec_want_key = 1;     /* 刚开始或丢过帧: 等关键帧 */
+static volatile int g_rec_active_sid = 0;   /* 本次录制用哪路 (开录时从 g_rec_sid 取) */
+static volatile unsigned long g_rec_drops = 0;
+/* 给网页看的状态 (写卡线程更新) */
+static char g_rec_file[32] = "";
+static volatile int g_rec_writing = 0;      /* 有文件开着 */
+static volatile long long g_rec_bytes = 0;
+static volatile double g_rec_secs = 0;
+
+static void sd_set_err(const char *e)
+{
+    pthread_mutex_lock(&g_sd_name_lock);
+    snprintf(g_sd_err, sizeof(g_sd_err), "%s", e);
+    pthread_mutex_unlock(&g_sd_name_lock);
+}
+
+/* 扫 DCIM, 把下一个序号定在已有最大值 +1 */
+static void sd_scan_names(void)
+{
+    DIR *d = opendir(SD_DIR);
+    struct dirent *e;
+    int mi = 0, mv = 0, n;
+    if (d == TD_NULL) { return; }
+    while ((e = readdir(d)) != TD_NULL) {
+        if (sscanf(e->d_name, "IMG_%d.jpg", &n) == 1 && n > mi) { mi = n; }
+        if (sscanf(e->d_name, "VID_%d.mp4", &n) == 1 && n > mv) { mv = n; }
+    }
+    closedir(d);
+    pthread_mutex_lock(&g_sd_name_lock);
+    g_sd_next_img = mi + 1;
+    g_sd_next_vid = mv + 1;
+    pthread_mutex_unlock(&g_sd_name_lock);
+}
+
+static int sd_is_mounted_at_mnt(void)
+{
+    FILE *f = fopen("/proc/mounts", "r");
+    char line[256];
+    int found = 0;
+    if (f == TD_NULL) { return 0; }
+    while (fgets(line, sizeof(line), f) != TD_NULL) {
+        if (strstr(line, " " SD_MNT " ") != TD_NULL) {
+            found = 1;
+            if (strstr(line, " vfat ") != TD_NULL) { snprintf(g_sd_fs, sizeof(g_sd_fs), "vfat"); }
+            else if (strstr(line, " ext4 ") != TD_NULL) { snprintf(g_sd_fs, sizeof(g_sd_fs), "ext4"); }
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+/* 挂卡前先查一遍 FAT (录像时断电最容易把 FAT 弄坏, 坏了内核就切只读, 循环录像删不了旧文件).
+ * fsck.fat 随固件放在 /opt/bin (板子自带的 rootfs 里没有). 返回 1 = 发现并修了错误. 32G 卡约 0.5 秒. */
+static int sd_fsck(const char *dev)
+{
+    const char *fsck = (access("/opt/bin/fsck.fat", X_OK) == 0) ? "/opt/bin/fsck.fat" :
+                       (access("/tmp/fsck.fat", X_OK) == 0) ? "/tmp/fsck.fat" : TD_NULL;
+    char cmd[160];
+    int rc;
+    if (fsck == TD_NULL) { printf("[sd] 没有 fsck.fat, 跳过检查\n"); return 0; }
+    snprintf(cmd, sizeof(cmd), "%s -a -w %s > /tmp/sd_fsck.log 2>&1", fsck, dev);
+    rc = system(cmd);
+    rc = (rc >= 0 && WIFEXITED(rc)) ? WEXITSTATUS(rc) : -1;
+    if (rc == 0) { printf("[sd] fsck: 没问题\n"); return 0; }
+    printf("[sd] fsck 返回 %d (1 = 发现错误并已修复), 详情见 /tmp/sd_fsck.log\n", rc);
+    return rc == 1;
+}
+
+/* 调用方持有 g_sd_lock */
+static int sd_try_mount(void)
+{
+    const char *dev = (access("/dev/mmcblk0p1", F_OK) == 0) ? "/dev/mmcblk0p1" : "/dev/mmcblk0";
+    int repaired = 0;
+    mkdir(SD_MNT, 0755);
+    if (!sd_is_mounted_at_mnt()) { repaired = sd_fsck(dev); }
+    if (sd_is_mounted_at_mnt()) {
+        /* 上一个进程挂的 (换二进制试跑时常见), 直接沿用, 别再叠一层 */
+    } else if (mount(dev, SD_MNT, "vfat", MS_NOATIME | MS_NODIRATIME, "shortname=mixed") == 0) {
+        snprintf(g_sd_fs, sizeof(g_sd_fs), "vfat");
+    } else if (mount(dev, SD_MNT, "ext4", MS_NOATIME, "") == 0) {
+        snprintf(g_sd_fs, sizeof(g_sd_fs), "ext4");
+    } else {
+        char e[128];
+        snprintf(e, sizeof(e), "挂载失败(%s): 不是 FAT32/ext4 卡, 可在下方格式化", strerror(errno));
+        sd_set_err(e);
+        printf("[sd] mount %s failed: %s\n", dev, strerror(errno));
+        return -1;
+    }
+    mkdir(SD_DIR, 0755);
+    sd_scan_names();
+    g_sd_mounted = 1;
+    sd_set_err("");
+    pthread_mutex_lock(&g_sd_name_lock);
+    snprintf(g_sd_note, sizeof(g_sd_note), "%s", repaired ? "上次存储卡有错误(常见原因: 录像时断电), 已自动修复" : "");
+    pthread_mutex_unlock(&g_sd_name_lock);
+    printf("[sd] %s mounted at %s (%s), next IMG_%04d / VID_%04d\n", dev, SD_MNT, g_sd_fs,
+        g_sd_next_img, g_sd_next_vid);
+    return 0;
+}
+
+static void sd_space(long long *total_mb, long long *free_mb)
+{
+    struct statvfs v;
+    *total_mb = 0; *free_mb = 0;
+    if (!g_sd_mounted || statvfs(SD_MNT, &v) != 0) { return; }
+    *total_mb = (long long)v.f_blocks * (long long)v.f_frsize / (1024 * 1024);
+    *free_mb  = (long long)v.f_bavail * (long long)v.f_frsize / (1024 * 1024);
+}
+
+/* ---------------- 拍照存卡 ---------------- */
+static void sd_save_photo(char *out, int cap)
+{
+    static unsigned char buf[SNAP4K_CAP];
+    char path[64], name[24];
+    int len = 0, is4k = 0;
+    FILE *f;
+    if (!g_sd_mounted) { snprintf(out, cap, "没有可用的存储卡"); return; }
+    g_sd_act++;
+    if (g_snap4k_ok) {
+        pthread_mutex_lock(&g_snap4k_lock);
+        len = g_snap4k_len;
+        if (len > 0) { memcpy(buf, g_snap4k, len); }
+        pthread_mutex_unlock(&g_snap4k_lock);
+        is4k = (len > 0);
+    }
+    if (len <= 0) {   /* 4K 通道没起来: 退而存 720p 预览帧 */
+        pthread_mutex_lock(&g_web_lock);
+        len = g_web_jlen;
+        if (len > 0 && len <= (int)sizeof(buf)) { memcpy(buf, g_web_jpeg, len); } else { len = 0; }
+        pthread_mutex_unlock(&g_web_lock);
+    }
+    if (len <= 0) { snprintf(out, cap, "还没有画面, 稍后再试"); return; }
+    pthread_mutex_lock(&g_sd_name_lock);
+    snprintf(name, sizeof(name), "IMG_%04d.jpg", g_sd_next_img++);
+    pthread_mutex_unlock(&g_sd_name_lock);
+    snprintf(path, sizeof(path), SD_DIR "/%s", name);
+    f = fopen(path, "wb");
+    if (f == TD_NULL) { snprintf(out, cap, "写卡失败: %s", strerror(errno)); return; }
+    if (fwrite(buf, 1, len, f) != (size_t)len) {
+        fclose(f); unlink(path);
+        snprintf(out, cap, "写卡失败(卡满?)");
+        return;
+    }
+    fflush(f); fsync(fileno(f)); fclose(f);
+    snprintf(out, cap, "已保存 %s (%s, %d KB)", name, is4k ? "4K" : "720p", len / 1024);
+}
+
+/* ---------------- MP4 封装 ---------------- */
+typedef struct { unsigned char *p; size_t n, cap; int oom; } mp4_buf;
+
+static void mb_put(mp4_buf *b, const void *d, size_t n)
+{
+    if (b->oom) { return; }
+    if (b->n + n > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 65536;
+        unsigned char *np;
+        while (nc < b->n + n) { nc *= 2; }
+        np = (unsigned char *)realloc(b->p, nc);
+        if (np == TD_NULL) { b->oom = 1; return; }
+        b->p = np; b->cap = nc;
+    }
+    memcpy(b->p + b->n, d, n);
+    b->n += n;
+}
+static void mb_u8(mp4_buf *b, unsigned int v) { unsigned char c = (unsigned char)v; mb_put(b, &c, 1); }
+static void mb_u16(mp4_buf *b, unsigned int v) { unsigned char c[2] = {(unsigned char)(v >> 8), (unsigned char)v}; mb_put(b, c, 2); }
+static void mb_u32(mp4_buf *b, unsigned int v)
+{
+    unsigned char c[4] = {(unsigned char)(v >> 24), (unsigned char)(v >> 16), (unsigned char)(v >> 8), (unsigned char)v};
+    mb_put(b, c, 4);
+}
+static void mb_zero(mp4_buf *b, int n) { while (n-- > 0) { mb_u8(b, 0); } }
+static size_t mb_open(mp4_buf *b, const char *type) { size_t at = b->n; mb_u32(b, 0); mb_put(b, type, 4); return at; }
+static size_t mb_openf(mp4_buf *b, const char *type, unsigned int ver_flags)
+{
+    size_t at = mb_open(b, type);
+    mb_u32(b, ver_flags);
+    return at;
+}
+static void mb_close(mp4_buf *b, size_t at)
+{
+    unsigned int sz = (unsigned int)(b->n - at);
+    if (b->oom) { return; }
+    b->p[at] = (unsigned char)(sz >> 24); b->p[at + 1] = (unsigned char)(sz >> 16);
+    b->p[at + 2] = (unsigned char)(sz >> 8); b->p[at + 3] = (unsigned char)sz;
+}
+static void mb_matrix(mp4_buf *b)
+{
+    static const unsigned int m[9] = {0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000};
+    int i;
+    for (i = 0; i < 9; i++) { mb_u32(b, m[i]); }
+}
+
+typedef struct {
+    FILE *f;
+    char name[24];
+    int sid;                    /* 0 = H.265, 1 = H.264 (和 g_rtsp_codec 对应) */
+    int hevc;
+    int w, h;
+    long long mdat_pos;         /* mdat 盒子头的文件位置 */
+    long long off;              /* 下一个字节写到哪 */
+    unsigned int n, cap;
+    unsigned int *sz;
+    unsigned int *pos;
+    unsigned char *key;
+    unsigned long long *pts;
+    unsigned char vps[256], sps[256], pps[256];
+    int vlen, slen, plen;
+    unsigned long long pts0;
+    long long ctime;            /* 开始录的系统时间 (写进 mvhd/tkhd/mdhd, 时钟没对过时为 0) */
+    int geo;                    /* 有 GPS 位置: 写 udta/(c)xyz */
+    double glat, glon, galt;
+} mp4w;
+
+/* 去掉防竞争字节 00 00 03 -> 00 00, 读 SPS 里的 profile/level 用 */
+static int mp4_unescape(const unsigned char *in, int n, unsigned char *out, int cap)
+{
+    int i, o = 0, z = 0;
+    for (i = 0; i < n && o < cap; i++) {
+        if (z >= 2 && in[i] == 3) { z = 0; continue; }
+        out[o++] = in[i];
+        z = (in[i] == 0) ? z + 1 : 0;
+    }
+    return o;
+}
+
+static void mp4_write_hvcc(mp4_buf *b, const mp4w *m)
+{
+    unsigned char r[64];
+    int rl = mp4_unescape(m->sps, m->slen, r, sizeof(r));
+    unsigned char ptl[12] = {0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93};  /* 兜底: Main, level 3.1 */
+    int sub_layers = 1, depth = 0;
+    size_t at;
+    if (rl >= 15) {
+        memcpy(ptl, r + 3, 12);              /* 2 字节 NAL 头 + 1 字节(vps_id/max_sub_layers/nesting) 之后 */
+        sub_layers = ((r[2] >> 1) & 7) + 1;
+    }
+    if ((ptl[0] & 0x1f) == 2) { depth = 2; }  /* Main10 */
+    at = mb_open(b, "hvcC");
+    mb_u8(b, 1);
+    mb_put(b, ptl, 1);                       /* profile_space / tier / profile_idc */
+    mb_put(b, ptl + 1, 4);                   /* profile compatibility flags */
+    mb_put(b, ptl + 5, 6);                   /* constraint indicator flags */
+    mb_u8(b, ptl[11]);                       /* level_idc */
+    mb_u16(b, 0xF000);                       /* min_spatial_segmentation = 0 */
+    mb_u8(b, 0xFC);                          /* parallelismType = 0 */
+    mb_u8(b, 0xFC | 1);                      /* chroma 4:2:0 */
+    mb_u8(b, 0xF8 | depth);
+    mb_u8(b, 0xF8 | depth);
+    mb_u16(b, 0);                            /* avgFrameRate 未知 */
+    mb_u8(b, (unsigned int)((sub_layers << 3) | (1 << 2) | 3));  /* 4 字节长度前缀 */
+    mb_u8(b, 3);
+    mb_u8(b, 0x80 | 32); mb_u16(b, 1); mb_u16(b, (unsigned int)m->vlen); mb_put(b, m->vps, m->vlen);
+    mb_u8(b, 0x80 | 33); mb_u16(b, 1); mb_u16(b, (unsigned int)m->slen); mb_put(b, m->sps, m->slen);
+    mb_u8(b, 0x80 | 34); mb_u16(b, 1); mb_u16(b, (unsigned int)m->plen); mb_put(b, m->pps, m->plen);
+    mb_close(b, at);
+}
+
+static void mp4_write_avcc(mp4_buf *b, const mp4w *m)
+{
+    size_t at = mb_open(b, "avcC");
+    mb_u8(b, 1);
+    mb_u8(b, m->slen > 1 ? m->sps[1] : 100);
+    mb_u8(b, m->slen > 2 ? m->sps[2] : 0);
+    mb_u8(b, m->slen > 3 ? m->sps[3] : 40);
+    mb_u8(b, 0xFF);                          /* 4 字节长度前缀 */
+    mb_u8(b, 0xE1); mb_u16(b, (unsigned int)m->slen); mb_put(b, m->sps, m->slen);
+    mb_u8(b, 1);    mb_u16(b, (unsigned int)m->plen); mb_put(b, m->pps, m->plen);
+    mb_close(b, at);
+}
+
+/* 每帧时长(90kHz): 用相邻帧的编码器时间戳差; 异常值用前一个正常值兜底 */
+static unsigned int mp4_dur(const mp4w *m, unsigned int i, unsigned int prev)
+{
+    long long d;
+    if (i + 1 >= m->n) { return prev; }
+    d = (long long)(m->pts[i + 1] - m->pts[i]) * 9 / 100;
+    if (d <= 0 || d > 90000 * 2) { return prev; }
+    return (unsigned int)d;
+}
+
+static int mp4_write_moov(mp4w *m)
+{
+    mp4_buf b = {0};
+    size_t moov, trak, mdia, minf, stbl, a, e, se;
+    unsigned int i, total = 0, d, prev = 4500, nkey = 0, runs_at, nruns = 0, run_d = 0, run_n = 0;
+    unsigned int dur_ms, mt;
+    for (i = 0, prev = 4500; i < m->n; i++) { d = mp4_dur(m, i, prev); total += d; prev = d; }
+    dur_ms = (unsigned int)((unsigned long long)total * 1000 / 90000);
+
+    if (!m->geo) { m->geo = gps_fix_now(&m->glat, &m->glon, &m->galt); }   /* 开录时还没定位, 收尾时再试一次 */
+    mt = m->ctime ? (unsigned int)(m->ctime + 2082844800LL) : 0;              /* MP4 时间从 1904 年算 */
+
+    moov = mb_open(&b, "moov");
+    a = mb_openf(&b, "mvhd", 0);
+    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 1000); mb_u32(&b, dur_ms);
+    mb_u32(&b, 0x00010000); mb_u16(&b, 0x0100); mb_zero(&b, 10); mb_matrix(&b); mb_zero(&b, 24);
+    mb_u32(&b, 2);
+    mb_close(&b, a);
+
+    trak = mb_open(&b, "trak");
+    a = mb_openf(&b, "tkhd", 3);
+    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 1); mb_u32(&b, 0); mb_u32(&b, dur_ms);
+    mb_zero(&b, 8); mb_u16(&b, 0); mb_u16(&b, 0); mb_u16(&b, 0); mb_u16(&b, 0); mb_matrix(&b);
+    mb_u32(&b, (unsigned int)m->w << 16); mb_u32(&b, (unsigned int)m->h << 16);
+    mb_close(&b, a);
+
+    mdia = mb_open(&b, "mdia");
+    a = mb_openf(&b, "mdhd", 0);
+    mb_u32(&b, mt); mb_u32(&b, mt); mb_u32(&b, 90000); mb_u32(&b, total); mb_u16(&b, 0x55C4); mb_u16(&b, 0);
+    mb_close(&b, a);
+    a = mb_openf(&b, "hdlr", 0);
+    mb_u32(&b, 0); mb_put(&b, "vide", 4); mb_zero(&b, 12); mb_put(&b, "VideoHandler", 13);
+    mb_close(&b, a);
+
+    minf = mb_open(&b, "minf");
+    a = mb_openf(&b, "vmhd", 1); mb_zero(&b, 8); mb_close(&b, a);
+    a = mb_open(&b, "dinf");
+    e = mb_openf(&b, "dref", 0); mb_u32(&b, 1);
+    se = mb_openf(&b, "url ", 1); mb_close(&b, se);
+    mb_close(&b, e);
+    mb_close(&b, a);
+
+    stbl = mb_open(&b, "stbl");
+    a = mb_openf(&b, "stsd", 0); mb_u32(&b, 1);
+    se = mb_open(&b, m->hevc ? "hvc1" : "avc1");
+    mb_zero(&b, 6); mb_u16(&b, 1);                    /* data_reference_index */
+    mb_zero(&b, 16);
+    mb_u16(&b, (unsigned int)m->w); mb_u16(&b, (unsigned int)m->h);
+    mb_u32(&b, 0x00480000); mb_u32(&b, 0x00480000); mb_u32(&b, 0); mb_u16(&b, 1);
+    mb_zero(&b, 32);                                  /* compressorname */
+    mb_u16(&b, 0x0018); mb_u16(&b, 0xFFFF);
+    if (m->hevc) { mp4_write_hvcc(&b, m); } else { mp4_write_avcc(&b, m); }
+    mb_close(&b, se);
+    mb_close(&b, a);
+
+    /* stts: 时长做游程编码 */
+    a = mb_openf(&b, "stts", 0);
+    runs_at = (unsigned int)b.n; mb_u32(&b, 0);
+    for (i = 0, prev = 4500; i < m->n; i++) {
+        d = mp4_dur(m, i, prev); prev = d;
+        if (run_n > 0 && d == run_d) { run_n++; continue; }
+        if (run_n > 0) { mb_u32(&b, run_n); mb_u32(&b, run_d); nruns++; }
+        run_d = d; run_n = 1;
+    }
+    if (run_n > 0) { mb_u32(&b, run_n); mb_u32(&b, run_d); nruns++; }
+    if (!b.oom) {
+        b.p[runs_at] = (unsigned char)(nruns >> 24); b.p[runs_at + 1] = (unsigned char)(nruns >> 16);
+        b.p[runs_at + 2] = (unsigned char)(nruns >> 8); b.p[runs_at + 3] = (unsigned char)nruns;
+    }
+    mb_close(&b, a);
+
+    for (i = 0; i < m->n; i++) { if (m->key[i]) { nkey++; } }
+    a = mb_openf(&b, "stss", 0); mb_u32(&b, nkey);
+    for (i = 0; i < m->n; i++) { if (m->key[i]) { mb_u32(&b, i + 1); } }
+    mb_close(&b, a);
+
+    a = mb_openf(&b, "stsc", 0); mb_u32(&b, 1); mb_u32(&b, 1); mb_u32(&b, 1); mb_u32(&b, 1); mb_close(&b, a);
+    a = mb_openf(&b, "stsz", 0); mb_u32(&b, 0); mb_u32(&b, m->n);
+    for (i = 0; i < m->n; i++) { mb_u32(&b, m->sz[i]); }
+    mb_close(&b, a);
+    a = mb_openf(&b, "stco", 0); mb_u32(&b, m->n);
+    for (i = 0; i < m->n; i++) { mb_u32(&b, m->pos[i]); }
+    mb_close(&b, a);
+
+    mb_close(&b, stbl);
+    mb_close(&b, minf);
+    mb_close(&b, mdia);
+    mb_close(&b, trak);
+    if (m->geo) {
+        /* 位置: QuickTime 的 (c)xyz, 内容 = 2 字节长度 + 2 字节语言 + ISO 6709 字符串. ffprobe/手机相册认 */
+        char iso[48];
+        int len = snprintf(iso, sizeof(iso), "%+08.4f%+09.4f%+.1f/", m->glat, m->glon, m->galt);
+        size_t ud = mb_open(&b, "udta");
+        size_t xyz = mb_open(&b, "\xa9xyz");
+        mb_u16(&b, (unsigned short)len); mb_u16(&b, 0x15C7);
+        mb_put(&b, iso, (size_t)len);
+        mb_close(&b, xyz);
+        mb_close(&b, ud);
+    }
+    mb_close(&b, moov);
+
+    if (b.oom) { free(b.p); return -1; }
+    i = (unsigned int)fwrite(b.p, 1, b.n, m->f);
+    free(b.p);
+    return (i == b.n) ? 0 : -1;
+}
+
+static void rec_close(mp4w *m)
+{
+    unsigned char hdr[4];
+    unsigned int msz;
+    int ok = 1;
+    if (m->f == TD_NULL) { return; }
+    if (fflush(m->f) != 0) { ok = 0; }
+    msz = (unsigned int)(m->off - m->mdat_pos);
+    hdr[0] = (unsigned char)(msz >> 24); hdr[1] = (unsigned char)(msz >> 16);
+    hdr[2] = (unsigned char)(msz >> 8); hdr[3] = (unsigned char)msz;
+    if (ok && fseeko(m->f, (off_t)m->mdat_pos, SEEK_SET) == 0 && fwrite(hdr, 1, 4, m->f) == 4 &&
+        fseeko(m->f, 0, SEEK_END) == 0) {
+        if (m->n == 0 || mp4_write_moov(m) != 0) { ok = 0; }
+    } else {
+        ok = 0;
+    }
+    fflush(m->f);
+    fsync(fileno(m->f));
+    fclose(m->f);
+    m->f = TD_NULL;
+    printf("[rec] closed %s: %u frames, %.1f MB %s\n", m->name, m->n, m->off / 1048576.0, ok ? "OK" : "(写入出错, 文件可能不完整)");
+    if (m->n == 0) { char p[64]; snprintf(p, sizeof(p), SD_DIR "/%s", m->name); unlink(p); }
+    free(m->sz); free(m->pos); free(m->key); free(m->pts);
+    m->sz = TD_NULL; m->pos = TD_NULL; m->key = TD_NULL; m->pts = TD_NULL;
+    m->n = 0; m->cap = 0;
+    g_rec_writing = 0;
+    g_rec_file[0] = '\0';
+}
+
+/* 找最旧(序号最小)的 VID_, 当前在写的那个除外 */
+static int rec_delete_oldest(const char *cur)
+{
+    DIR *d = opendir(SD_DIR);
+    struct dirent *e;
+    int best = -1, n;
+    char p[64];
+    if (d == TD_NULL) { return 0; }
+    while ((e = readdir(d)) != TD_NULL) {
+        if (sscanf(e->d_name, "VID_%d.mp4", &n) == 1 && strcmp(e->d_name, cur) != 0 && (best < 0 || n < best)) { best = n; }
+    }
+    closedir(d);
+    if (best < 0) { return 0; }
+    snprintf(p, sizeof(p), SD_DIR "/VID_%04d.mp4", best);
+    printf("[rec] 空间不足, 删除最旧的 %s\n", p);
+    if (unlink(p) != 0) { printf("[rec] 删除 %s 失败: %s\n", p, strerror(errno)); return 0; }
+    return 1;
+}
+
+/* 卡的文件系统被内核改成只读了吗 (FAT 出错时 errors=remount-ro 会自动切只读, 删不了也写不了) */
+static int sd_is_readonly(void)
+{
+    struct statvfs v;
+    return g_sd_mounted && statvfs(SD_MNT, &v) == 0 && (v.f_flag & ST_RDONLY);
+}
+
+/* 录像因空间问题停下时给网页的说明: 区分 只读 / 循环删不动 / 真的满了 */
+static const char *rec_space_err(void)
+{
+    if (sd_is_readonly()) { return "存储卡文件系统出错, 已变成只读, 录像已停止: 请格式化, 或拿到电脑上检查修复"; }
+    if (g_rec_loop) { return "存储卡已满, 删不掉旧录像, 录像已停止"; }
+    return "存储卡已满, 录像已停止 (可开启循环录像)";
+}
+
+static const char *cam_sd_alert(void)
+{
+    long long t, fr;
+    if (!g_sd_present) { return ""; }
+    if (g_sd_bad) { return "存储卡无法识别"; }
+    if (sd_is_readonly()) { return "存储卡出错(只读)"; }
+    if (g_sd_mounted && !g_rec_loop) {
+        sd_space(&t, &fr);
+        if (fr < REC_MIN_FREE_MB) { return "存储卡已满"; }
+    }
+    return "";
+}
+
+/* 剩余空间够不够; 不够且开了循环录像就删旧的。返回 0 = 可以继续 */
+static int rec_ensure_space(const char *cur)
+{
+    long long t, fr;
+    int tries = 0;
+    for (;;) {
+        sd_space(&t, &fr);
+        if (fr >= REC_MIN_FREE_MB) { return 0; }
+        if (!g_rec_loop || tries++ > 50 || !rec_delete_oldest(cur)) { return -1; }
+    }
+}
+
+static int rec_open(mp4w *m, int sid, unsigned long long pts0)
+{
+    static const unsigned char ftyp[28] = {
+        0, 0, 0, 28, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0,
+        'i', 's', 'o', 'm', 'i', 's', 'o', '2', 'm', 'p', '4', '1'};
+    static const unsigned char mdat[8] = {0, 0, 0, 0, 'm', 'd', 'a', 't'};
+    char path[64];
+    ot_venc_chn_attr attr;
+    (td_void)memset_s(m, sizeof(*m), 0, sizeof(*m));
+    m->sid = sid;
+    m->hevc = g_rtsp_codec[sid];
+    m->w = (sid == 0) ? 3840 : 1920; m->h = (sid == 0) ? 2160 : 1080;
+    if (ss_mpi_venc_get_chn_attr(g_rtsp_chn[sid], &attr) == TD_SUCCESS) {
+        m->w = (int)attr.venc_attr.pic_width; m->h = (int)attr.venc_attr.pic_height;
+    }
+    pthread_mutex_lock(&g_sd_name_lock);
+    snprintf(m->name, sizeof(m->name), "VID_%04d.mp4", g_sd_next_vid++);
+    pthread_mutex_unlock(&g_sd_name_lock);
+    snprintf(path, sizeof(path), SD_DIR "/%s", m->name);
+    m->f = fopen(path, "wb");
+    if (m->f == TD_NULL) { return -1; }
+    setvbuf(m->f, TD_NULL, _IOFBF, 512 * 1024);
+    if (fwrite(ftyp, 1, sizeof(ftyp), m->f) != sizeof(ftyp) || fwrite(mdat, 1, sizeof(mdat), m->f) != sizeof(mdat)) {
+        fclose(m->f); m->f = TD_NULL; unlink(path); return -1;
+    }
+    m->mdat_pos = sizeof(ftyp);
+    m->off = sizeof(ftyp) + sizeof(mdat);
+    m->pts0 = pts0;
+    { time_t now = time(TD_NULL); m->ctime = (now > 1700000000) ? (long long)now : 0; }
+    m->geo = gps_fix_now(&m->glat, &m->glon, &m->galt);
+    snprintf(g_rec_file, sizeof(g_rec_file), "%s", m->name);
+    g_rec_bytes = m->off;
+    g_rec_secs = 0;
+    g_rec_writing = 1;
+    printf("[rec] open %s (%s %dx%d)\n", m->name, m->hevc ? "H.265" : "H.264", m->w, m->h);
+    return 0;
+}
+
+/* 一帧 Annex-B -> 若干 [4字节长度][NAL]; 参数集存起来放进 hvcC/avcC, 不进样本 */
+static int rec_write_frame(mp4w *m, const rec_frame *fr)
+{
+    g_sd_act++;
+    const unsigned char *d = fr->data;
+    int n = fr->len, i = 0, s = -1, written = 0;
+    if (m->n >= m->cap) {
+        unsigned int nc = m->cap ? m->cap * 2 : 4096;
+        unsigned int *nsz = (unsigned int *)realloc(m->sz, nc * sizeof(unsigned int));
+        unsigned int *npos;
+        unsigned char *nkey;
+        unsigned long long *npts;
+        if (nsz == TD_NULL) { return -1; }
+        m->sz = nsz;
+        npos = (unsigned int *)realloc(m->pos, nc * sizeof(unsigned int));
+        if (npos == TD_NULL) { return -1; }
+        m->pos = npos;
+        nkey = (unsigned char *)realloc(m->key, nc);
+        if (nkey == TD_NULL) { return -1; }
+        m->key = nkey;
+        npts = (unsigned long long *)realloc(m->pts, nc * sizeof(unsigned long long));
+        if (npts == TD_NULL) { return -1; }
+        m->pts = npts;
+        m->cap = nc;
+    }
+    /* 逐个 NAL 处理: s = 当前 NAL 起点 (起始码之后) */
+    while (i <= n) {
+        int sc = 0;
+        if (i + 3 <= n && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) { sc = 3; }
+        else if (i + 4 <= n && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 0 && d[i + 3] == 1) { sc = 4; }
+        if (sc || i == n) {
+            if (s >= 0 && i > s) {
+                const unsigned char *nal = d + s;
+                int len = i - s, t, skip = 0;
+                /* 去掉尾部补零 (下一个 4 字节起始码的第一个 0 已在 sc=4 里处理) */
+                if (m->hevc) {
+                    t = (nal[0] >> 1) & 0x3f;
+                    if (t == 32 && len <= (int)sizeof(m->vps)) { memcpy(m->vps, nal, len); m->vlen = len; skip = 1; }
+                    else if (t == 33 && len <= (int)sizeof(m->sps)) { memcpy(m->sps, nal, len); m->slen = len; skip = 1; }
+                    else if (t == 34 && len <= (int)sizeof(m->pps)) { memcpy(m->pps, nal, len); m->plen = len; skip = 1; }
+                    else if (t == 35) { skip = 1; }   /* AUD */
+                } else {
+                    t = nal[0] & 0x1f;
+                    if (t == 7 && len <= (int)sizeof(m->sps)) { memcpy(m->sps, nal, len); m->slen = len; skip = 1; }
+                    else if (t == 8 && len <= (int)sizeof(m->pps)) { memcpy(m->pps, nal, len); m->plen = len; skip = 1; }
+                    else if (t == 9) { skip = 1; }
+                }
+                if (!skip) {
+                    unsigned char lp[4] = {(unsigned char)(len >> 24), (unsigned char)(len >> 16),
+                                           (unsigned char)(len >> 8), (unsigned char)len};
+                    if (fwrite(lp, 1, 4, m->f) != 4 || fwrite(nal, 1, len, m->f) != (size_t)len) { return -1; }
+                    written += 4 + len;
+                }
+            }
+            if (i == n) { break; }
+            i += sc;
+            s = i;
+            continue;
+        }
+        i++;
+    }
+    if (written == 0) { return 0; }   /* 只有参数集的包, 不算一帧 */
+    m->sz[m->n] = (unsigned int)written;
+    m->pos[m->n] = (unsigned int)m->off;
+    m->key[m->n] = (unsigned char)fr->key;
+    m->pts[m->n] = fr->pts;
+    m->n++;
+    m->off += written;
+    g_rec_bytes = m->off;
+    g_rec_secs = (double)(fr->pts - m->pts0) / 1e6;
+    return 0;
+}
+
+static int rec_is_key(int hevc, const unsigned char *d, int n)
+{
+    int i;
+    for (i = 0; i + 3 < n; i++) {
+        if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) {
+            unsigned char b = d[i + 3];
+            if (hevc) { int t = (b >> 1) & 0x3f; if (t >= 16 && t <= 21) { return 1; } }
+            else if ((b & 0x1f) == 5) { return 1; }
+            i += 2;
+        }
+    }
+    return 0;
+}
+
+/* 在 rtsp_stream_thread 里调用: 只复制, 不做 IO */
+static void rec_push(int sid, const ot_venc_stream *st)
+{
+    td_u32 i;
+    long total = 0, o = 0;
+    rec_frame *f;
+    if (!g_rec_on || g_rec_active_sid != sid || st->pack_cnt == 0) { return; }
+    for (i = 0; i < st->pack_cnt; i++) { total += (long)(st->pack[i].len - st->pack[i].offset); }
+    if (total <= 0 || total > 8L * 1024 * 1024) { return; }
+    f = (rec_frame *)malloc(sizeof(rec_frame) + (size_t)total);
+    if (f == TD_NULL) { g_rec_want_key = 1; g_rec_drops++; return; }
+    for (i = 0; i < st->pack_cnt; i++) {
+        long l = (long)(st->pack[i].len - st->pack[i].offset);
+        memcpy(f->data + o, st->pack[i].addr + st->pack[i].offset, (size_t)l);
+        o += l;
+    }
+    f->next = TD_NULL;
+    f->len = (int)total;
+    f->pts = st->pack[0].pts;
+    f->key = rec_is_key(g_rtsp_codec[sid], f->data, f->len);
+    pthread_mutex_lock(&g_rec_qlock);
+    if (g_rec_want_key && !f->key) { pthread_mutex_unlock(&g_rec_qlock); free(f); return; }
+    if (g_rec_qbytes + total > REC_QMAX) {
+        g_rec_want_key = 1; g_rec_drops++;
+        pthread_mutex_unlock(&g_rec_qlock);
+        free(f);
+        return;
+    }
+    g_rec_want_key = 0;
+    if (g_rec_qtail) { g_rec_qtail->next = f; } else { g_rec_qhead = f; }
+    g_rec_qtail = f;
+    g_rec_qbytes += total;
+    pthread_cond_signal(&g_rec_qcond);
+    pthread_mutex_unlock(&g_rec_qlock);
+}
+
+static void *rec_writer_thread(void *arg)
+{
+    mp4w m;
+    int bad_io = 0;
+    ot_unused(arg);
+    prctl(PR_SET_NAME, "rec_writer");
+    (td_void)memset_s(&m, sizeof(m), 0, sizeof(m));
+    while (g_sample_venc_exit == TD_FALSE) {
+        rec_frame *f;
+        pthread_mutex_lock(&g_rec_qlock);
+        if (g_rec_qhead == TD_NULL) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 300 * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&g_rec_qcond, &g_rec_qlock, &ts);
+        }
+        f = g_rec_qhead;
+        if (f != TD_NULL) {
+            g_rec_qhead = f->next;
+            if (g_rec_qhead == TD_NULL) { g_rec_qtail = TD_NULL; }
+            g_rec_qbytes -= f->len;
+        }
+        pthread_mutex_unlock(&g_rec_qlock);
+
+        if (f == TD_NULL) {
+            /* 队列空了: 用户已停 / 卡没了 -> 收尾 */
+            if (m.f != TD_NULL && (!g_rec_on || !g_sd_mounted)) { rec_close(&m); }
+            continue;
+        }
+        if (!g_sd_mounted) { free(f); if (m.f) { rec_close(&m); } continue; }
+        if (m.f == TD_NULL && !g_rec_on) { free(f); continue; }   /* 停了之后的残帧 */
+
+        /* 分段: 到时间或文件太大, 在关键帧处切 */
+        if (m.f != TD_NULL && f->key &&
+            ((long long)(f->pts - m.pts0) >= (long long)g_rec_seg * 1000000LL || m.off > REC_MAX_BYTES)) {
+            rec_close(&m);
+        }
+        if (m.f == TD_NULL) {
+            if (!f->key) { free(f); continue; }
+            if (rec_ensure_space("") != 0) {
+                sd_set_err(rec_space_err());
+                g_rec_on = 0; free(f); continue;
+            }
+            if (rec_open(&m, g_rec_active_sid, f->pts) != 0) {
+                char e[96];
+                snprintf(e, sizeof(e), "无法创建录像文件: %s", strerror(errno));
+                sd_set_err(e);
+                g_rec_on = 0; free(f); continue;
+            }
+            bad_io = 0;
+        } else if (f->key && rec_ensure_space(m.name) != 0) {
+            rec_close(&m);
+            sd_set_err(rec_space_err());
+            g_rec_on = 0; free(f); continue;
+        }
+        if (rec_write_frame(&m, f) != 0) {
+            if (!bad_io) { printf("[rec] 写卡失败: %s\n", strerror(errno)); }
+            bad_io = 1;
+            rec_close(&m);
+            sd_set_err("写卡失败, 录像已停止 (卡被拔出或已损坏?)");
+            g_rec_on = 0;
+        }
+        free(f);
+    }
+    if (m.f != TD_NULL) { rec_close(&m); }
+    return TD_NULL;
+}
+
+static void rec_flush_queue(void)
+{
+    rec_frame *f;
+    pthread_mutex_lock(&g_rec_qlock);
+    f = g_rec_qhead;
+    g_rec_qhead = g_rec_qtail = TD_NULL;
+    g_rec_qbytes = 0;
+    pthread_mutex_unlock(&g_rec_qlock);
+    while (f != TD_NULL) { rec_frame *nx = f->next; free(f); f = nx; }
+}
+
+static int rec_start(void)
+{
+    if (!g_sd_mounted) { sd_set_err("没有可用的存储卡"); return -1; }
+    if (g_rec_on) { return 0; }
+    rec_flush_queue();
+    g_rec_active_sid = g_rec_sid;
+    g_rec_want_key = 1;
+    g_rec_drops = 0;
+    sd_set_err("");
+    g_rec_on = 1;
+    ss_mpi_venc_request_idr(g_rtsp_chn[g_rec_active_sid], TD_TRUE);   /* 立刻出关键帧, 不用等一个 GOP */
+    return 0;
+}
+
+/* 停录并等写卡线程把文件收好 (最多等 5 秒) */
+static void rec_stop_wait(void)
+{
+    int i;
+    g_rec_on = 0;
+    for (i = 0; i < 100 && g_rec_writing; i++) { usleep(50000); }
+}
+
+/* SD0 写出相位 (CRG 0x110135c8 bit[19:15], 共 32 档).
+ * 驱动 sdhci_hi3519dv500.c 里 SDR104 写死 20, 但这块板子(SD 小板走线)在 150MHz 下 20 写入会出 CRC 错:
+ * 11-29 实测每档写 200MB: 21 及以下、31、0、2 都报 I/O error; 22~30 全部 0 错误, 取中间 26 (1GB 0 错误, 22MB/s).
+ * 驱动每次设时钟(开机/插卡/出错重新初始化)都会写回 20, 所以 sd_mon 每秒看一次, 只在 SDR104 + 值是 20 时改. */
+#define SD0_DRV_DLL_REG  0x110135c8UL
+#define SD0_DRV_PH_SHIFT 15
+#define SD0_DRV_PH_MASK  (0x1fU << SD0_DRV_PH_SHIFT)
+#define SD0_DRV_PH_DRV   20     /* 驱动默认值 */
+#define SD0_DRV_PH_GOOD  26
+static volatile int g_sd_drvph = -1;        /* 当前写相位, /sdinfo 显示 */
+static volatile int g_sd_drvph_fix = 0;     /* 改过几次 */
+static int sd_is_sdr104(void)
+{
+    char b[512];
+    FILE *f = fopen("/proc/mci/mci_info", "r");
+    size_t n;
+    if (f == TD_NULL) { return 0; }
+    n = fread(b, 1, sizeof(b) - 1, f);
+    fclose(f);
+    b[n] = 0;
+    return strstr(b, "SDR104") != TD_NULL;
+}
+static void sd_fix_drv_phase(void)
+{
+    static volatile uint32_t *reg = TD_NULL;
+    static int failed = 0;
+    uint32_t v;
+    if (reg == TD_NULL) {
+        int mfd;
+        void *m;
+        if (failed) { return; }
+        mfd = open("/dev/mem", O_RDWR | O_SYNC);
+        if (mfd < 0) { failed = 1; return; }
+        m = mmap(TD_NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, (off_t)(SD0_DRV_DLL_REG & ~0xfffUL));
+        close(mfd);
+        if (m == MAP_FAILED) { failed = 1; printf("[sd] 映射写相位寄存器失败\n"); return; }
+        reg = (volatile uint32_t *)((char *)m + (SD0_DRV_DLL_REG & 0xfffUL));
+    }
+    v = *reg;
+    g_sd_drvph = (int)((v & SD0_DRV_PH_MASK) >> SD0_DRV_PH_SHIFT);
+    if (g_sd_drvph == SD0_DRV_PH_DRV && sd_is_sdr104()) {
+        *reg = (v & ~SD0_DRV_PH_MASK) | ((uint32_t)SD0_DRV_PH_GOOD << SD0_DRV_PH_SHIFT);
+        g_sd_drvph = SD0_DRV_PH_GOOD;
+        g_sd_drvph_fix++;
+        printf("[sd] SD 写相位 %d -> %d (第 %d 次)\n", SD0_DRV_PH_DRV, SD0_DRV_PH_GOOD, g_sd_drvph_fix);
+    }
+}
+
+static void *sd_mon_thread(void *arg)
+{
+    int ticks = 0;
+    ot_unused(arg);
+    prctl(PR_SET_NAME, "sd_mon");
+    while (g_sample_venc_exit == TD_FALSE) {
+        int pres = (access("/sys/block/mmcblk0", F_OK) == 0);
+        if (pres) { sd_fix_drv_phase(); }
+        if (!pres) {
+            ticks = 0;
+            g_sd_bad = 0;
+            if (g_sd_mounted) {
+                printf("[sd] 卡被拔出\n");
+                g_rec_on = 0;
+                g_sd_mounted = 0;               /* 写卡线程看到后自己关文件 */
+                rec_stop_wait();
+                pthread_mutex_lock(&g_sd_lock);
+                umount2(SD_MNT, MNT_DETACH);
+                pthread_mutex_unlock(&g_sd_lock);
+                sd_set_err("存储卡已拔出");
+            }
+        } else if (!g_sd_mounted && !g_sd_bad && !g_sd_busy) {
+            if (++ticks >= 2) {                 /* 等分区节点出来 */
+                pthread_mutex_lock(&g_sd_lock);
+                if (!g_sd_busy && sd_try_mount() != 0) { g_sd_bad = 1; }
+                pthread_mutex_unlock(&g_sd_lock);
+                if (g_sd_mounted && g_rec_auto && !g_rec_on) { printf("[rec] 自动开始录像\n"); rec_start(); }
+            }
+        }
+        if (g_sd_mounted && !g_sd_busy) {
+            static int ro_said = 0;
+            if (sd_is_readonly()) {
+                if (!ro_said) { ro_said = 1; printf("[sd] 卡的文件系统变成只读了 (FAT 出错)\n"); sd_set_err(rec_space_err()); }
+            } else { ro_said = 0; }
+        }
+        g_sd_present = pres;
+        sleep(1);
+    }
+    return TD_NULL;
+}
+
+/* ---------------- HTTP ---------------- */
+static int sd_write_all(int fd, const void *buf, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)buf;
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w <= 0) { if (w < 0 && errno == EINTR) { continue; } return -1; }
+        p += w; n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* 只允许 DCIM 下的普通文件名: 字母数字 _ - . , 不许 / 和 .. */
+static int sd_name_ok(const char *n)
+{
+    int i;
+    if (n[0] == '\0' || n[0] == '.') { return 0; }
+    for (i = 0; n[i]; i++) {
+        char c = n[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) { return 0; }
+        if (i > 60) { return 0; }
+    }
+    return 1;
+}
+
+static void sd_http_info(int fd)
+{
+    char j[1280], err[128], note[128];
+    long long t, fr;
+    int n;
+    sd_space(&t, &fr);
+    pthread_mutex_lock(&g_sd_name_lock);
+    snprintf(err, sizeof(err), "%s", g_sd_err);
+    snprintf(note, sizeof(note), "%s", g_sd_note);
+    pthread_mutex_unlock(&g_sd_name_lock);
+    n = snprintf(j, sizeof(j),
+        "{\"present\":%d,\"mounted\":%d,\"busy\":%d,\"fs\":\"%s\",\"total_mb\":%lld,\"free_mb\":%lld,\"err\":\"%s\","
+        "\"rec\":%d,\"writing\":%d,\"file\":\"%s\",\"secs\":%.1f,\"bytes\":%lld,\"drops\":%lu,"
+        "\"sid\":%d,\"seg\":%d,\"loop\":%d,\"auto\":%d,\"qkb\":%ld,\"note\":\"%s\",\"drvph\":%d,\"drvph_fix\":%d}",
+        g_sd_present, g_sd_mounted, g_sd_busy, g_sd_mounted ? g_sd_fs : "", t, fr, err,
+        g_rec_on, g_rec_writing, g_rec_file, g_rec_secs, g_rec_bytes, g_rec_drops,
+        g_rec_sid, g_rec_seg, g_rec_loop, g_rec_auto, g_rec_qbytes / 1024, note, g_sd_drvph, g_sd_drvph_fix);
+    cam_http_body(fd, "application/json", j, n);
+}
+
+static void sd_http_set(int fd, const char *req)
+{
+    char v[16];
+    pthread_mutex_lock(&g_cfg_lock);
+    if (cam_qparam(req, "sid", v, sizeof(v)) && v[0]) { g_rec_sid = atoi(v) ? 1 : 0; }
+    if (cam_qparam(req, "seg", v, sizeof(v)) && v[0]) {
+        g_rec_seg = atoi(v);
+        if (g_rec_seg < 30) { g_rec_seg = 30; }
+        if (g_rec_seg > 3600) { g_rec_seg = 3600; }
+    }
+    if (cam_qparam(req, "loop", v, sizeof(v)) && v[0]) { g_rec_loop = atoi(v) ? 1 : 0; }
+    if (cam_qparam(req, "auto", v, sizeof(v)) && v[0]) { g_rec_auto = atoi(v) ? 1 : 0; }
+    pthread_mutex_unlock(&g_cfg_lock);
+    cam_cfg_save();
+    cam_http_text(fd, g_rec_on ? "已保存 (码流选择在下次开始录像时生效)" : "已保存");
+}
+
+static void sd_http_rec(int fd, const char *req)
+{
+    char v[8] = "";
+    cam_qparam(req, "on", v, sizeof(v));
+    if (atoi(v)) {
+        if (rec_start() == 0) { cam_http_text(fd, "开始录像"); }
+        else { cam_http_text(fd, "没有可用的存储卡"); }
+    } else {
+        rec_stop_wait();
+        cam_http_text(fd, "已停止, 文件已保存");
+    }
+}
+
+static void sd_http_ls(int fd)
+{
+    mp4_buf b = {0};
+    DIR *d;
+    struct dirent *e;
+    int first = 1;
+    mb_put(&b, "[", 1);
+    if (g_sd_mounted && (d = opendir(SD_DIR)) != TD_NULL) {
+        while ((e = readdir(d)) != TD_NULL) {
+            char p[96], item[160];
+            struct stat st;
+            int n;
+            if (!sd_name_ok(e->d_name)) { continue; }
+            snprintf(p, sizeof(p), SD_DIR "/%s", e->d_name);
+            if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) { continue; }
+            n = snprintf(item, sizeof(item), "%s{\"n\":\"%s\",\"s\":%lld,\"t\":%ld,\"w\":%d}",
+                first ? "" : ",", e->d_name, (long long)st.st_size, (long)st.st_mtime,
+                (g_rec_writing && !strcmp(e->d_name, g_rec_file)) ? 1 : 0);
+            mb_put(&b, item, (size_t)n);
+            first = 0;
+        }
+        closedir(d);
+    }
+    mb_put(&b, "]", 1);
+    if (b.oom) { cam_http_text(fd, "[]"); } else { cam_http_body(fd, "application/json", (const char *)b.p, (int)b.n); }
+    free(b.p);
+}
+
+static void sd_http_get(int fd, const char *req)
+{
+    char name[64] = "", dl[4] = "", p[96], hdr[320];
+    const char *ct = "application/octet-stream";
+    struct stat st;
+    int f, hn;
+    static const char *e404 = "HTTP/1.0 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found";
+    cam_qparam(req, "f", name, sizeof(name));
+    cam_qparam(req, "dl", dl, sizeof(dl));
+    if (!g_sd_mounted || !sd_name_ok(name)) { (void)write(fd, e404, strlen(e404)); return; }
+    if (g_rec_writing && !strcmp(name, g_rec_file)) {
+        cam_http_text(fd, "这个文件正在录制, 停止录像或等它分段后再下载");
+        return;
+    }
+    snprintf(p, sizeof(p), SD_DIR "/%s", name);
+    f = open(p, O_RDONLY);
+    if (f < 0 || fstat(f, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (f >= 0) { close(f); }
+        (void)write(fd, e404, strlen(e404));
+        return;
+    }
+    if (strstr(name, ".jpg") || strstr(name, ".JPG")) { ct = "image/jpeg"; }
+    else if (strstr(name, ".mp4") || strstr(name, ".MP4")) { ct = "video/mp4"; }
+    hn = snprintf(hdr, sizeof(hdr),
+        "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\n%s%s%s\r\nConnection: close\r\n\r\n",
+        ct, (long long)st.st_size,
+        atoi(dl) ? "Content-Disposition: attachment; filename=\"" : "Cache-Control: no-cache",
+        atoi(dl) ? name : "", atoi(dl) ? "\"" : "");
+    if (sd_write_all(fd, hdr, (size_t)hn) == 0) {
+        unsigned char *buf = (unsigned char *)malloc(64 * 1024);
+        ssize_t r;
+        if (buf != TD_NULL) {
+            struct timeval tv;
+            tv.tv_sec = 30; tv.tv_usec = 0;   /* 大文件: 别被 5 秒发送超时打断 */
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            while ((r = read(f, buf, 64 * 1024)) > 0) {
+                if (sd_write_all(fd, buf, (size_t)r) != 0) { break; }
+            }
+            free(buf);
+        }
+    }
+    close(f);
+}
+
+static void sd_http_del(int fd, const char *req)
+{
+    char name[64] = "", p[96];
+    cam_qparam(req, "f", name, sizeof(name));
+    if (!g_sd_mounted || !sd_name_ok(name)) { cam_http_text(fd, "文件名不对"); return; }
+    if (g_rec_writing && !strcmp(name, g_rec_file)) { cam_http_text(fd, "正在录制的文件不能删"); return; }
+    snprintf(p, sizeof(p), SD_DIR "/%s", name);
+    if (unlink(p) == 0) { cam_http_text(fd, "已删除"); }
+    else { char m[96]; snprintf(m, sizeof(m), "删除失败: %s", strerror(errno)); cam_http_text(fd, m); }
+}
+
+static void sd_http_shot(int fd)
+{
+    char m[128];
+    sd_save_photo(m, sizeof(m));
+    cam_http_text(fd, m);
+}
+
+/* 格式化: 重建分区表 (单个 FAT32 分区, 1MiB 对齐) + mkfs.vfat。卡上所有东西都会没。 */
+static void sd_http_fmt(int fd, const char *req)
+{
+    char v[8] = "", m[160];
+    int rc;
+    cam_qparam(req, "yes", v, sizeof(v));
+    if (atoi(v) != 1) { cam_http_text(fd, "需要 yes=1 确认"); return; }
+    if (!g_sd_present) { cam_http_text(fd, "没有插卡"); return; }
+    g_sd_busy = 1;
+    rec_stop_wait();
+    pthread_mutex_lock(&g_sd_lock);
+    g_sd_mounted = 0;
+    umount2(SD_MNT, MNT_DETACH);
+    rc = system("dd if=/dev/zero of=/dev/mmcblk0 bs=1M count=4 conv=fsync >/dev/null 2>&1; "
+                "printf 'o\\nn\\np\\n1\\n2048\\n\\nt\\nc\\nw\\n' | fdisk -u /dev/mmcblk0 >/dev/null 2>&1; "
+                "sleep 1; if [ -x /opt/bin/mkfs.fat ]; then /opt/bin/mkfs.fat -F 32 -n TYCAM /dev/mmcblk0p1; "
+                "else mkfs.vfat -F 32 -n TYCAM /dev/mmcblk0p1; fi >/dev/null 2>&1");
+    g_sd_bad = 0;
+    if (rc == 0 && sd_try_mount() == 0) {
+        long long t, fr;
+        sd_space(&t, &fr);
+        snprintf(m, sizeof(m), "格式化完成: FAT32, %.1f GB 可用", fr / 1024.0);
+    } else {
+        snprintf(m, sizeof(m), "格式化失败 (rc=%d)", rc);
+        sd_set_err("格式化失败");
+    }
+    pthread_mutex_unlock(&g_sd_lock);
+    g_sd_busy = 0;
+    if (g_sd_mounted && g_rec_auto && !g_rec_on) { printf("[rec] 格式化后自动开始录像\n"); rec_start(); }
+    cam_http_text(fd, m);
+}
+
+static void cam_http_sd(int fd, const char *req)
+{
+    if (strstr(req, "GET /sdinfo") != TD_NULL) { sd_http_info(fd); }
+    else if (strstr(req, "GET /sdset") != TD_NULL) { sd_http_set(fd, req); }
+    else if (strstr(req, "GET /sdrec") != TD_NULL) { sd_http_rec(fd, req); }
+    else if (strstr(req, "GET /sdls") != TD_NULL) { sd_http_ls(fd); }
+    else if (strstr(req, "GET /sdget") != TD_NULL) { sd_http_get(fd, req); }
+    else if (strstr(req, "GET /sddel") != TD_NULL) { sd_http_del(fd, req); }
+    else if (strstr(req, "GET /sdshot") != TD_NULL) { sd_http_shot(fd); }
+    else if (strstr(req, "GET /sdfmt") != TD_NULL) { sd_http_fmt(fd, req); }
+    else { cam_http_text(fd, "unknown"); }
+}
+
+static void cam_sd_start(void)
+{
+    pthread_t t1, t2;
+    if (pthread_create(&t1, TD_NULL, sd_mon_thread, TD_NULL) == 0) { pthread_detach(t1); }
+    if (pthread_create(&t2, TD_NULL, rec_writer_thread, TD_NULL) == 0) { pthread_detach(t2); }
+}
+/* ======================= SD 卡模块结束 ======================= */
+
+/* ======================= 按键/电源单片机 (STC8G1K08, I2C2 从机 0x3A) =======================
+ * 固件在仓库 mcu/stc8g_keys/ (寄存器表见 main.c 开头). 两代固件都兼容, 一次读满 0x00..0x1F:
+ *   0x00 ID=0xC8, 0x01 固件版本, 0x02 按键实时状态, 0x03..0x06 键按下次数,
+ *   0x10..0x13 灯模式(0 灭 1 亮 2 慢闪 3 快闪), 0x14..0x17 单次闪(N*10ms), 0x18 心跳.
+ *   键: bit0 半按 bit1 全按(拍照) bit2 录像 bit3 菜单(开关屏).  灯: 0 SD 活动 1 录像 2 拍照 3 电源.
+ * 固件 >=2 (电源板: 电池 + 升压 12V + P 管开关, 只有两段快门两个灯):
+ *   0x19 状态 bit0 请求关机 bit1 电池低 bit2 因电池低请求关机; 0x1A 写 0xA5 = 可以断电;
+ *   0x1B/0x1C 电池 mV.  单片机请求关机(长按快门 3 秒 / 电池低)或网页 /poweroff 时:
+ *   停录像 → 卸 SD → sync → 写 0x1A=0xA5, 单片机 0.5 秒后断电 (它最多等 15 秒).
+ * 固件 >=3: 0x20/0x21/0x22 转发 GPS 串口数据, 见 GPS 模块和 mcu_thread.
+ * 没接单片机时每 3 秒探测一次, 不打日志刷屏. */
+#define MCU_I2C_BUS  "/dev/i2c-2"
+#define MCU_ADDR     0x3A
+#define MCU_ID       0xC8
+#define MCU_NREG     0x20
+
+static int mcu_read(int fd, unsigned char reg, unsigned char *buf, int n)
+{
+    struct i2c_msg m[2];
+    struct i2c_rdwr_ioctl_data x;
+    m[0].addr = MCU_ADDR; m[0].flags = 0;        m[0].len = 1;              m[0].buf = &reg;
+    m[1].addr = MCU_ADDR; m[1].flags = I2C_M_RD; m[1].len = (unsigned short)n; m[1].buf = buf;
+    x.msgs = m; x.nmsgs = 2;
+    return ioctl(fd, I2C_RDWR, &x) < 0 ? -1 : 0;
+}
+
+static int mcu_write(int fd, unsigned char reg, unsigned char val)
+{
+    unsigned char b[2] = { reg, val };
+    struct i2c_msg m;
+    struct i2c_rdwr_ioctl_data x;
+    m.addr = MCU_ADDR; m.flags = 0; m.len = 2; m.buf = b;
+    x.msgs = &m; x.nmsgs = 1;
+    return ioctl(fd, I2C_RDWR, &x) < 0 ? -1 : 0;
+}
+
+/* 断电前收尾: 停录像(等文件收好) → 卸 SD → sync. 之后不再自动挂卡. */
+static void cam_poweroff_prepare(void)
+{
+    printf("[pwr] 准备断电: 停录像 / 卸载存储卡\n");
+    g_sd_busy = 1;                              /* 监视线程别再去挂卡 */
+    if (g_rec_on) { rec_stop_wait(); }
+    pthread_mutex_lock(&g_sd_lock);
+    if (g_sd_mounted) {
+        g_sd_mounted = 0;
+        sync();
+        if (umount(SD_MNT) != 0) {
+            printf("[pwr] umount %s: %s, 改用延迟卸载\n", SD_MNT, strerror(errno));
+            umount2(SD_MNT, MNT_DETACH);
+        }
+    }
+    pthread_mutex_unlock(&g_sd_lock);
+    sync();                                     /* 连同 param 分区的配置一起落盘 */
+    printf("[pwr] 收尾完成\n");
+}
+
+static void *mcu_thread(void *arg)
+{
+    int fd = -1, i, fails = 0, shot_held = 0, lowbat_logged = 0;
+    char shot_name[24] = "";
+    unsigned char r[MCU_NREG], last_cnt[4] = {0}, led_now[4] = {0xff, 0xff, 0xff, 0xff};
+    unsigned int last_act = 0;
+    (void)arg;
+    prctl(PR_SET_NAME, "cam_mcu");
+    for (;;) {
+        if (fd < 0) { fd = open(MCU_I2C_BUS, O_RDWR); if (fd < 0) { sleep(3); continue; } }
+        if (!g_mcu_ok) {
+            if (mcu_read(fd, 0x00, r, MCU_NREG) == 0 && r[0] == MCU_ID) {
+                memcpy(last_cnt, r + 3, 4);          /* 上线时的计数作为起点, 不补触发 */
+                memset(led_now, 0xff, sizeof(led_now));
+                g_mcu_fw = r[1];
+                g_mcu_ok = 1; fails = 0;
+                printf("[mcu] 按键板上线 fw %d%s\n", r[1], r[1] >= 2 ? " (电源板)" : "");
+            } else { sleep(3); continue; }
+        }
+        if (mcu_read(fd, 0x00, r, MCU_NREG) != 0 || r[0] != MCU_ID) {
+            if (++fails >= 10) { g_mcu_ok = 0; printf("[mcu] 按键板掉线\n"); }
+            usleep(20000);
+            continue;
+        }
+        fails = 0;
+        if (!(r[2] & 0x02)) { shot_held = 0; }      /* 全按松开了 */
+        for (i = 0; i < 4; i++) {
+            unsigned char d = (unsigned char)(r[3 + i] - last_cnt[i]);
+            if (d == 0) { continue; }
+            last_cnt[i] = r[3 + i];
+            if (i == 1) {                               /* 全按: 拍照存卡 */
+                char msg[128];
+                if (g_mcu_off_stage) { continue; }
+                (void)mcu_write(fd, 0x16, 10);          /* 拍照灯亮 100ms */
+                sd_save_photo(msg, sizeof(msg));
+                printf("[mcu] 快门: %s\n", msg);
+                shot_name[0] = '\0';
+                if (sscanf(msg, "已保存 %23s", shot_name) == 1 && (r[2] & 0x02)) { shot_held = 1; }
+            } else if (i == 2) {                        /* 录像键: 开/停 */
+                if (g_rec_on) { rec_stop_wait(); printf("[mcu] 停止录像\n"); }
+                else { printf("[mcu] 开始录像: %s\n", rec_start() == 0 ? "ok" : "没有卡"); }
+            } else if (i == 3) {                        /* 菜单: 开关屏 */
+                pthread_mutex_lock(&g_cfg_lock);
+                g_scr_en = g_scr_running ? 0 : 1;
+                pthread_mutex_unlock(&g_cfg_lock);
+                if (g_scr_en) { cam_scr_start(); } else { cam_scr_stop(); }
+                printf("[mcu] 屏幕 %s\n", g_scr_en ? "开" : "关");
+            } else {
+                printf("[mcu] 半按\n");                 /* 先不做动作 */
+            }
+        }
+
+        /* GPS (固件 >= 3): 0x20 = 环形缓冲里有几个字节, 0x21 = 溢出次数, 0x22 = 数据窗口(每读一个字节取走一个).
+         * 9600 波特每 20ms 约 19 字节, 一次最多取 64. 旧固件没有这几个寄存器(地址会绕回 0x00), 不能读. */
+        if (r[1] >= 3) {
+            unsigned char c[2], d[64];
+            if (mcu_read(fd, 0x20, c, 2) == 0) {
+                int k = c[0] > (int)sizeof(d) ? (int)sizeof(d) : c[0];
+                g_gps_ovf = c[1];
+                if (k > 0 && mcu_read(fd, 0x22, d, k) == 0) { gps_feed(d, k); }
+            }
+        }
+
+        /* 电源板 (固件 >= 2): 电量 + 关机握手 */
+        if (r[1] >= 2) {
+            g_mcu_fw = r[1];
+            g_mcu_vbat = (r[0x1B] << 8) | r[0x1C];
+            g_mcu_pwrst = r[0x19];
+            if ((r[0x19] & 0x02) && !lowbat_logged) { lowbat_logged = 1; printf("[pwr] 电池电量低: %d mV\n", g_mcu_vbat); }
+            if (((r[0x19] & 0x01) || g_mcu_off_req) && g_mcu_off_stage == 0) {
+                g_mcu_off_stage = 1;
+                printf("[pwr] 关机: %s\n", g_mcu_off_req ? "网页请求" : (r[0x19] & 0x04) ? "电池过低" : "长按快门");
+                /* 长按快门关机时, 按下那一刻已经拍了一张, 这张不要 */
+                if ((r[0x19] & 0x01) && shot_held && shot_name[0] && g_sd_mounted) {
+                    char path[64];
+                    snprintf(path, sizeof(path), SD_DIR "/%s", shot_name);
+                    printf("[pwr] 删掉长按开头误拍的 %s: %s\n", shot_name, unlink(path) == 0 ? "ok" : strerror(errno));
+                }
+                cam_poweroff_prepare();
+            }
+            if (g_mcu_off_stage == 1) {
+                if (mcu_write(fd, 0x1A, 0xA5) == 0) { g_mcu_off_stage = 2; printf("[pwr] 已通知单片机断电\n"); }
+            }
+        } else if (g_mcu_off_req) {
+            g_mcu_off_req = 0;                          /* 旧按键板管不了电源 */
+        }
+
+        /* 灯: 录像灯跟录像状态; SD 灯平时灭, 写卡就闪, 卡坏快闪; 电源灯常亮 */
+        {
+            unsigned char want[4];
+            unsigned int act = g_sd_act;
+            want[0] = (g_sd_bad || sd_is_readonly()) ? 3 : 0;    /* 卡坏或变只读: SD 灯快闪 */
+            want[1] = g_rec_on ? 1 : 0;
+            want[2] = 0;
+            want[3] = 1;
+            for (i = 0; i < 4; i++) {
+                if (want[i] != led_now[i] && mcu_write(fd, (unsigned char)(0x10 + i), want[i]) == 0) { led_now[i] = want[i]; }
+            }
+            if (act != last_act) { last_act = act; (void)mcu_write(fd, 0x14, 3); }
+        }
+        usleep(20000);
+    }
+    return TD_NULL;
+}
+/* ======================= 按键/电源单片机结束 ======================= */
 
 /* ===================== NPU 目标检测 (YOLOv8 via svp_acl) =====================
  * 复用板载 NPU (ot_svp_npu.ko 已加载). 通过 VPSS 扩展通道(chn4, 绑 phys chn0)取
@@ -6264,15 +8430,52 @@ static void cam_txt_blit(unsigned char *base, int stride, int cw, int ch,
 }
 
 /* 建 chn2 合成层 (handle 2, 整幅 720p, 贴 venc chn2). 非致命: 失败就只是没叠加. */
+/* 叠加层挂在哪: 优先挂 VPSS chn2 (OVERLAYEX) —— 网页 MJPEG(venc chn2) 和屏幕(VO 直接绑 VPSS chn2)
+ * 都从这一路取画面, 挂在这里两边都看得到 (SDK 示例 sample_region_vpss_overlayex 就是这样挂的).
+ * 挂不上再退回老办法: OVERLAY 挂 venc chn2, 那样只有网页/快照有, 屏幕上没有. */
+static int g_det_rgn_on_vpss = 0;
 static void cam_chn2_rgn_init(void)
 {
     ot_rgn_attr ra;
     ot_rgn_chn_attr ca;
     ot_mpp_chn chn;
+    td_s32 r;
+    /* 1) VPSS chn2 + OVERLAYEX */
+    (td_void)memset_s(&ra, sizeof(ra), 0, sizeof(ra));
+    ra.type = OT_RGN_OVERLAYEX;
+    ra.attr.overlayex.pixel_format = OT_PIXEL_FORMAT_ARGB_1555;
+    ra.attr.overlayex.bg_color = 0x0000;        /* 透明 */
+    ra.attr.overlayex.size.width = DET_W;
+    ra.attr.overlayex.size.height = DET_H;
+    ra.attr.overlayex.canvas_num = 2;
+    r = ss_mpi_rgn_create(DET_HANDLE, &ra);
+    if (r == TD_SUCCESS) {
+        (td_void)memset_s(&ca, sizeof(ca), 0, sizeof(ca));
+        ca.is_show = TD_TRUE;
+        ca.type = OT_RGN_OVERLAYEX;
+        ca.attr.overlayex_chn.point.x = 0;
+        ca.attr.overlayex_chn.point.y = 0;
+        ca.attr.overlayex_chn.fg_alpha = 255;
+        ca.attr.overlayex_chn.bg_alpha = 0;
+        ca.attr.overlayex_chn.layer = 0;
+        chn.mod_id = OT_ID_VPSS; chn.dev_id = 0; chn.chn_id = 2;
+        r = ss_mpi_rgn_attach_to_chn(DET_HANDLE, &chn, &ca);
+        if (r == TD_SUCCESS) {
+            g_det_rgn_on_vpss = 1;
+            g_det_rgn_ready = 1;
+            printf("[osd] chn2 overlay up on VPSS (OVERLAYEX %dx%d: 网页和屏幕都有)\n", DET_W, DET_H);
+            return;
+        }
+        printf("[osd] VPSS chn2 attach OVERLAYEX fail %#x, 退回挂 venc\n", r);
+        (td_void)ss_mpi_rgn_destroy(DET_HANDLE);
+    } else {
+        printf("[osd] OVERLAYEX create fail %#x, 退回挂 venc\n", r);
+    }
+    /* 2) 老办法: venc chn2 + OVERLAY */
     (td_void)memset_s(&ra, sizeof(ra), 0, sizeof(ra));
     ra.type = OT_RGN_OVERLAY;
     ra.attr.overlay.pixel_format = OT_PIXEL_FORMAT_ARGB_1555;
-    ra.attr.overlay.bg_color = 0x0000;          /* 透明 */
+    ra.attr.overlay.bg_color = 0x0000;
     ra.attr.overlay.size.width = DET_W;
     ra.attr.overlay.size.height = DET_H;
     ra.attr.overlay.canvas_num = 2;
@@ -6284,7 +8487,7 @@ static void cam_chn2_rgn_init(void)
     ca.attr.overlay_chn.point.y = 0;
     ca.attr.overlay_chn.fg_alpha = 255;
     ca.attr.overlay_chn.bg_alpha = 0;
-    ca.attr.overlay_chn.layer = 0;              /* chn2 上只有这一层, 不与别的 region 重叠 */
+    ca.attr.overlay_chn.layer = 0;
     chn.mod_id = OT_ID_VENC; chn.dev_id = 0; chn.chn_id = 2;
     if (ss_mpi_rgn_attach_to_chn(DET_HANDLE, &chn, &ca) != TD_SUCCESS) {
         printf("[osd] chn2 rgn attach fail\n");
@@ -6292,7 +8495,21 @@ static void cam_chn2_rgn_init(void)
         return;
     }
     g_det_rgn_ready = 1;
-    printf("[osd] chn2 overlay up (%dx%d: 时间戳+对焦+检测框)\n", DET_W, DET_H);
+    printf("[osd] chn2 overlay up on venc (%dx%d, 屏幕上看不到)\n", DET_W, DET_H);
+}
+
+/* 退出时摘掉叠加层. 先把 ready 清掉让 OSD 线程别再画, 等它画完手上这一帧再摘 */
+static void cam_det_rgn_release(void)
+{
+    ot_mpp_chn chn;
+    if (!g_det_rgn_ready) { return; }
+    g_det_rgn_ready = 0;
+    usleep(200000);
+    chn.dev_id = 0; chn.chn_id = 2;
+    chn.mod_id = g_det_rgn_on_vpss ? OT_ID_VPSS : OT_ID_VENC;
+    (td_void)ss_mpi_rgn_detach_from_chn(DET_HANDLE, &chn);
+    (td_void)ss_mpi_rgn_destroy(DET_HANDLE);
+    printf("[osd] chn2 overlay released\n");
 }
 
 /* 把峰值/斑马纹掩膜铺到叠加层. 一个 bit -> sx*sy 个像素 (640x360 -> 1280x720 即 2x2).
@@ -6519,10 +8736,15 @@ static void cam_chn2_draw(void)
             cam_det_rect(base, stride, DET_W, DET_H, x0, y0, x1, y1, 2, fc);
             cam_det_rect(base, stride, DET_W, DET_H, x0 - 2, y0 - 2, x1 + 2, y1 + 2, 1, 0x8000);
         }
+    } else if (g_osd_gps_en) {                        /* GPS 坐标 (预览层没定位也提示一下) */
+        if (!gps_osd_text(buf, sizeof(buf))) { (td_void)snprintf(buf, sizeof(buf), "GPS: no fix"); }
+        cam_txt_blit(base, stride, DET_W, DET_H, DET_OX + 2, DET_OY + OSD_L2_Y + 2, buf, OSD_SCALE, 0x8000);
+        cam_txt_blit(base, stride, DET_W, DET_H, DET_OX, DET_OY + OSD_L2_Y, buf, OSD_SCALE, 0xFFFF);
     }
     if (g_npu_en && g_npu_draw) {
         /* 标签最高只能到这里, 免得压在左上角的时间戳/对焦读数上 */
         int tymin = g_osd_en ? (DET_OY + OSD_LH + 4) : 0;
+        if (g_osd_gps_en) { tymin = DET_OY + OSD_L2_Y + OSD_LH + 4; }
         if (g_osd_focus_en) { tymin = DET_OY + OSD_BAR_Y + OSD_BAR_H + 4; }
         for (i = 0; i < n && i < NPU_MAX_DET; i++) {
             unsigned short c = (g_npu_kind == NPU_KIND_YUNET) ? 0x83FF     /* 人脸统一青色 */
@@ -7588,6 +9810,16 @@ static td_s32 sample_venc_web(td_void)
     cam_param_mount();
     cam_cfg_load();
     cam_net_apply();
+    cam_phy_led_setup();            /* 网口灯: 平时灭, 有流量闪 */
+    /* 开发用一次性开关: /tmp/param/cam_hold 存在 -> 删掉它并退出, 这次开机不占 ISP/VB.
+     * 放在 cam_net_apply 之后: IP(.222 之类)是本程序读 cam.conf 才设的, 先退出的话板子会停在默认 192.168.1.160.
+     * 用途: 停相机进程偶尔会卡死 ISP(只能断电), 试跑 /tmp 版本时改成 "touch cam_hold; reboot -f 或断电" 再起测试版. */
+    if (access("/tmp/param/cam_hold", F_OK) == 0) {
+        unlink("/tmp/param/cam_hold");
+        sync();
+        printf("[cam] 发现 /tmp/param/cam_hold: 本次开机不启动相机 (文件已删, 下次开机恢复)\n");
+        return 0;
+    }
     cam_start_sshd();
     sample_comm_vi_get_default_vi_cfg(sns_type, &vi_cfg);
     sample_comm_vi_get_size_by_sns_type(sns_type, &vi_size);
@@ -7680,6 +9912,8 @@ static td_s32 sample_venc_web(td_void)
     ss_mpi_venc_request_idr(0, TD_TRUE);
     ss_mpi_venc_request_idr(1, TD_TRUE);
     pthread_create(&rtsp_th, TD_NULL, rtsp_listen_thread, TD_NULL);
+    cam_sd_start();                 /* SD 卡: 插拔监视 + 录像写卡线程 */
+    { pthread_t mt; if (pthread_create(&mt, TD_NULL, mcu_thread, TD_NULL) == 0) { pthread_detach(mt); } }  /* 按键板 */
 
     /* 对焦助手: 启用 ISP AF 焦点统计(非致命). OSD: 建 region + 起每秒刷新线程. */
     cam_af_enable();

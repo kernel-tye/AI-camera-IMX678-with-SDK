@@ -18,6 +18,7 @@ SENSOR="SONY_IMX678_MIPI_8M_30FPS_12BIT"             # 必须: 否则默认 os04
 TC="$HOME/hi3519/SMP_Linux_GCC_musl/gcc-20240819-aarch64-v01c01-linux-musl/aarch64-v01c01-linux-musl-gcc/bin"
 
 [ -d "$TC" ] && export PATH="$TC:$PATH"
+[ -d /opt/linux/x86-arm/aarch64-v01c01-linux-musl-gcc/bin ] && export PATH="/opt/linux/x86-arm/aarch64-v01c01-linux-musl-gcc/bin:$PATH"   # SDK 自带 install_gcc_toolchain.sh 的默认装法
 command -v aarch64-v01c01-linux-musl-gcc >/dev/null || { echo "!! 工具链不在 PATH: $TC"; exit 1; }
 command -v mksquashfs >/dev/null || { echo "!! 需要 mksquashfs (apt install squashfs-tools)"; exit 1; }
 
@@ -25,11 +26,17 @@ echo "[1/4] 编译 IMX678 传感器库 (imx678_sensor_ctl.c/imx678_cmos.c 的改
 ( cd "$SNS" && { make clean >/dev/null 2>&1 || true; } && make )   # → $SRC/out/lib/libsns_imx678.a
 
 echo "[2/4] 编译 sample_venc (sensor=$SENSOR ; 含 sample_comm_vi/isp 改动) ..."
+# 先删掉 venc 的旧产物再编: apply.sh 用 cp -a 会保留仓库文件的旧时间戳, make 会以为源码没变,
+# 直接沿用上一次(可能是临时改过的测试版)的 .o —— 2026-11-24 就差点把测试版打进 user.squashfs
+rm -f "$VENC"/*.o "$VENC/sample_venc"
 ( cd "$SAMPLE" && make SENSOR0_TYPE="$SENSOR" venc )
 
 echo "[3/4] 组装 /opt 目录树 ..."
 rm -rf "$HERE/opt_build"
 cp -a "$HERE/opt_stage" "$HERE/opt_build"            # ko + lib (known-good)
+# 执行位要显式补上: 仓库经过 Windows / zip 一转手, opt_stage 里的执行位会丢,
+# 丢了 S99cam 的 [ -x /opt/ko/load3519dv500 ] 就过不去, 相机开机不起 (2026-11-24 真出过)
+chmod 755 "$HERE/opt_build/ko/load3519dv500" "$HERE/opt_build/bin/dropbearmulti" "$HERE/opt_build/bin/fsck.fat" "$HERE/opt_build/bin/mkfs.fat" "$HERE/opt_build/lib/libstdc++.so.6"
 mkdir -p "$HERE/opt_build/bin"
 cp "$VENC/sample_venc" "$HERE/opt_build/bin/sample_venc"
 chmod +x "$HERE/opt_build/bin/sample_venc"
@@ -53,6 +60,10 @@ for m in yunet_face_aipp; do
         echo "  !! 缺 tools_atc/$m.om —— 按 tools_atc/README.md 用 atc 转一个再来"
         exit 1
     fi
+done
+
+for x in ko/load3519dv500 bin/dropbearmulti bin/fsck.fat bin/mkfs.fat bin/sample_venc; do
+    [ -x "$HERE/opt_build/$x" ] || { echo "!! $x 没有执行位, 烧进去开机起不来, 不打包"; exit 1; }
 done
 
 echo "[4/4] 打包 squashfs (xz, 256K block —— 与板子一致) ..."

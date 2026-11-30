@@ -14,3 +14,11 @@ mpp/sample/venc/sample_common_svp_npu.c
 mpp/sample/venc/sample_common_svp_npu.h
 mpp/sample/venc/sample_common_svp_npu_model.c
 mpp/sample/venc/sample_common_svp_npu_model.h
+# 头文件(2026-11-24 补): 旧编译 VM 上是手改/手拷的, 当时没进仓库, 换新机解压纯净 SDK 就编不过
+# sample_comm.h: 加 SONY_IMX678_MIPI_8M_30FPS_12BIT 枚举; ot_sns_ctrl.h(两份): 加 extern g_sns_imx678_obj
+mpp/sample/common/sample_comm.h
+mpp/cbb/isp/include/ot_sns_ctrl.h
+out/include/ot_sns_ctrl.h
+# 这两个厂商原本只在 mpp/cbb/.../include, sample_venc.c 要从 out/include 找
+out/include/ot_mpi_isp.h
+out/include/ot_mpi_ae.h

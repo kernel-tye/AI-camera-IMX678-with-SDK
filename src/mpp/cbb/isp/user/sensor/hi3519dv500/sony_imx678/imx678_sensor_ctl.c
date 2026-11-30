@@ -277,8 +277,8 @@ void imx678_linear_8m_init(ot_vi_pipe vi_pipe)
     ret += imx678_write_register(vi_pipe, 0x3014, 0x0);  /* INCK_SEL=74.25MHz (this SoC feeds 74.25, not 37.125!) */
     ret += imx678_write_register(vi_pipe, 0x3018, 0x0);
     ret += imx678_write_register(vi_pipe, 0x3023, 0x1);
-    ret += imx678_write_register(vi_pipe, 0x3028, 0x8c);  /* VMAX lo =2700 (orig 25fps) */
-    ret += imx678_write_register(vi_pipe, 0x3029, 0xa);  /* VMAX mid */
+    ret += imx678_write_register(vi_pipe, 0x3028, 0xca);  /* VMAX lo: 2250 = 0x8ca -> 30fps (原厂 2700=25fps) */
+    ret += imx678_write_register(vi_pipe, 0x3029, 0x8);  /* VMAX mid */
     ret += imx678_write_register(vi_pipe, 0x302a, 0x0);
     ret += imx678_write_register(vi_pipe, 0x3040, 0x3);
     ret += imx678_write_register(vi_pipe, 0x3050, 0x3);
