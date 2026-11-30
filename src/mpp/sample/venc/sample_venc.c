@@ -5559,7 +5559,26 @@ static void cam_http_info(int fd)
     f = fopen("/proc/loadavg", "r");
     if (f != TD_NULL) { char a[16], b[16], c[16]; if (fscanf(f, "%15s %15s %15s", a, b, c) == 3) { snprintf(load, sizeof(load), "%s %s %s", a, b, c); } fclose(f); }
     tempm = cam_read_long("/sys/class/thermal/thermal_zone0/temp");
-    if (tempm >= 0) { snprintf(temps, sizeof(temps), "%.1f", tempm / 1000.0); }
+    if (tempm >= 0) {
+        snprintf(temps, sizeof(temps), "%.1f", tempm / 1000.0);
+    } else {
+        /* Hi3519DV500 无 /sys/class/thermal, 片上温度在 ot_pm 驱动的 /proc/umap/pm (cur_temp: XX) */
+        FILE *pf = fopen("/proc/umap/pm", "r");
+        if (pf != TD_NULL) {
+            char pl[256];
+            while (fgets(pl, sizeof(pl), pf) != TD_NULL) {
+                char *p = strstr(pl, "cur_temp:");
+                if (p != TD_NULL) {
+                    int tc = 0;
+                    if (sscanf(p + 9, "%d", &tc) == 1 && tc > -40 && tc < 150) {
+                        snprintf(temps, sizeof(temps), "%.1f", (double)tc);
+                    }
+                    break;
+                }
+            }
+            fclose(pf);
+        }
+    }
     freq = cam_read_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
     cam_get_ip(ip, sizeof(ip));
     if (uname(&un) == 0) { snprintf(kern, sizeof(kern), "%s", un.release); }
