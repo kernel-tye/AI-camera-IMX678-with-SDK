@@ -21,3 +21,6 @@ mcu/stc8g_keys/*.asm
 mcu/stc8g_keys/*.lnk
 mcu/stc8g_keys/test/gps_test
 tools_deploy/phyled/phyreg
+
+# Sony E-mount host unit test binary
+lens/sony_emount/test_emount
