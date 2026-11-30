@@ -3123,6 +3123,10 @@ static int g_rec_seg = 300;      /* 每段秒数 */
 static int g_rec_loop = 1;       /* 卡快满时删最旧的录像 */
 static int g_rec_auto = 0;       /* 开机/插卡自动开录 */
 static volatile int g_rec_on = 0;
+static volatile unsigned long long g_sd_wr_bytes = 0;   /* 累计真实写入 SD 卡的字节数 */
+static volatile double g_sd_wr_kbps = 0.0;              /* 实时 SD 卡写入码率 (kbps, 3 秒滑动窗) */
+static void sd_space(long long *total_mb, long long *free_mb);
+static void sd_live_snap(int *mounted, char *file, size_t fcap, double *secs, unsigned long *drops);
 static volatile int g_mcu_ok = 0;        /* 按键/指示灯单片机(I2C2 0x3A)在线 */
 static volatile int g_mcu_fw = 0;        /* 单片机固件版本; >=2 是电源板(电池 + 12V 开关), 支持关机握手 */
 static volatile int g_mcu_vbat = 0;      /* 电池电压 mV (单片机用内部基准测), 0 = 不知道 */
@@ -3167,7 +3171,7 @@ static const char g_web_html[] =
 "#pvwrap{text-align:left}"
 "#v{max-width:100%;width:100%;height:auto;border-radius:10px;background:#000;border:1px solid var(--line)}"
 ".pvlayout{display:flex;gap:14px;align-items:flex-start}"
-".pvside{flex:0 0 150px;display:flex;flex-direction:column;gap:8px}"
+".pvside{flex:0 0 198px;display:flex;flex-direction:column;gap:8px}"
 ".pvside .btn{width:100%;text-align:center}"
 ".pvmain{flex:1;min-width:0}"
 ".pvmini{display:flex;flex-direction:column;gap:6px;margin-top:4px}"
@@ -3181,7 +3185,7 @@ static const char g_web_html[] =
 ".regt td.v{font-family:ui-monospace,Menlo,Consolas,monospace;color:#7cf0b0;white-space:nowrap;font-variant-numeric:tabular-nums}"
 ".regt td.d{color:var(--mut);font-size:12px}"
 ".regrow2{display:flex;gap:8px;margin-top:10px}.regrow2 input{flex:1}.regrow2 button{flex:0 0 auto}"
-"@media(max-width:560px){.pvlayout{flex-direction:column}.pvside{flex:0 0 auto;flex-direction:row;flex-wrap:wrap}.pvside .btn{width:auto;flex:1 1 40%}.pvmini{flex-direction:row;width:100%}.pm{flex:1}#pvwrap{text-align:center}}"
+"@media(max-width:560px){.pvlayout{flex-direction:column}.pvside{flex:0 0 auto;flex-direction:row;flex-wrap:wrap}.pvside .btn{width:auto;flex:1 1 40%}.pvmini{flex-direction:row;flex-wrap:wrap;width:100%}.pm{flex:1 1 45%}#pvwrap{text-align:center}}"
 ".row{display:flex;align-items:center;margin:12px 0;gap:10px}"
 ".row label{width:64px;font-size:14px;color:var(--mut)}"
 ".row input[type=range]{flex:1;accent-color:var(--acc)}"
@@ -3190,7 +3194,7 @@ static const char g_web_html[] =
 "input:focus{outline:none;border-color:var(--acc)}"
 ".fld{margin:10px 0}.fld label{display:block;font-size:12px;color:var(--mut);margin-bottom:5px}"
 "button.btn{background:var(--acc);color:#fff;border:0;padding:10px 16px;border-radius:8px;font-size:14px;cursor:pointer}"
-"button.btn.g{background:var(--ok)}button.btn.gray{background:#2a323d}"
+"button.btn.g{background:var(--ok)}button.btn.gray{background:#2a323d}button.btn.r{background:var(--danger)}"
 ".btnrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}"
 ".msg{font-size:13px;color:var(--ok);min-height:18px;margin-top:8px}"
 ".sw{display:flex;align-items:center;gap:8px;margin:6px 0 12px}"
@@ -3303,15 +3307,17 @@ static const char g_web_html[] =
 "    <div class=\"card\"><div class=\"pvlayout\">"
 "      <div class=\"pvmain\"><div id=\"pvwrap\"><img id=\"v\" alt=\"live\"></div></div>"
 "      <div class=\"pvside\">"
+"        <button class=\"btn gray\" id=\"pv_recbtn\" onclick=\"pvRec()\">⏺ 开始录像</button>"
 "        <button class=\"btn g\" onclick=\"snap()\">📸 拍照存卡</button>"
 "        <button class=\"btn gray\" onclick=\"dl4k()\">⬇ 下载4K原图</button>"
-"        <button class=\"btn gray\" onclick=\"rl()\">🔄 重载画面</button>"
-"        <button class=\"btn gray\" onclick=\"fs()\">⛶ 全屏</button>"
-"        <button class=\"btn gray\" onclick=\"flip()\">🔃 翻转</button>"
+"        <div class=\"btnrow\" style=\"margin-top:0\"><button class=\"btn gray\" style=\"flex:1;padding:8px\" onclick=\"rl()\">🔄 重载</button><button class=\"btn gray\" style=\"flex:1;padding:8px\" onclick=\"fs()\">⛶ 全屏</button><button class=\"btn gray\" style=\"flex:1;padding:8px\" onclick=\"flip()\">🔃</button></div>"
 "        <div class=\"pvmini\">"
-"          <div class=\"pm\"><span>帧率</span><b id=\"pv_fps\">--</b></div>"
-"          <div class=\"pm\"><span>码率</span><b id=\"pv_kbps\">--</b></div>"
-"          <div class=\"pm\"><span>温度</span><b id=\"pv_temp\">--</b></div>"
+"          <div class=\"pm\"><span>SD 写入</span><b id=\"pv_sd\">--</b></div>"
+"          <div class=\"pm\"><span>录像</span><b id=\"pv_rec\">--</b></div>"
+"          <div class=\"pm\"><span>卡剩余</span><b id=\"pv_sdfree\">--</b></div>"
+"          <div class=\"pm\"><span>4K 主流</span><b id=\"pv_main\">--</b></div>"
+"          <div class=\"pm\"><span>预览流</span><b id=\"pv_fps\">--</b></div>"
+"          <div class=\"pm\"><span>温度/MMZ</span><b id=\"pv_temp\">--</b></div>"
 "        </div>"
 "        <div class=\"msg\" id=\"pvmsg\"></div>"
 "      </div>"
@@ -3632,7 +3638,7 @@ static const char g_web_html[] =
 "  $('v').src='/stream';pollInfo();vencLoad();gpsLoad();setInterval(gpsLoad,3000);$('v_mbps').oninput=vencHint;$('v_rc').onchange=vencHint;"
 "  fetch('/gettime').then(function(r){return r.json()}).then(function(j){if(j.epoch<1600000000)fetch('/settime?epoch='+Math.floor(Date.now()/1000))})['catch'](function(){});"
 "  setInterval(function(){if($('sys').classList.contains('on'))pollInfo();else beat();if($('gpio').classList.contains('on'))pollGpio();},3000);"
-"  setInterval(function(){if($('time').classList.contains('on'))pollTime();if($('ai').classList.contains('on'))pollNpu();"
+"  setInterval(function(){if($('pv').classList.contains('on'))beat();if($('time').classList.contains('on'))pollTime();if($('ai').classList.contains('on'))pollNpu();"
 "    if($('img').classList.contains('on'))pollExp();if($('sd').classList.contains('on'))sdLoad()},1000);"
 "}"
 "/* tabs */"
@@ -3645,6 +3651,9 @@ static const char g_web_html[] =
 "  if(b.dataset.t=='ai'){$('v3').src='/stream?'+Date.now();loadNpu();loadModels();pollNpu();}else{if($('v3'))$('v3').removeAttribute('src');}"
 "};});"
 "/* preview */"
+"var pvRecOn=0;"
+"function pvRec(){fetch('/sdrec?on='+(pvRecOn?0:1)).then(function(r){return r.text()}).then(function(t){msg('pvmsg',t);setTimeout(beat,300)})}"
+"function fmtmmss(s){s=Math.max(0,Math.floor(s||0));return pad(Math.floor(s/60))+':'+pad(s%60)}"
 "function snap(){fetch('/save').then(function(r){return r.text()}).then(function(t){msg('pvmsg',t)})}"
 "function rl(){$('v').src='/stream?'+Date.now()}"
 "function fs(){var e=$('pvwrap');if(e.requestFullscreen)e.requestFullscreen();else if(e.webkitRequestFullscreen)e.webkitRequestFullscreen()}"
@@ -3725,13 +3734,25 @@ static const char g_web_html[] =
 "  fetch(u).then(function(r){return r.text()}).then(function(t){msg('rtspmsg',t);$('rpass').value=''})}"
 "/* sys */"
 "function kb(n){n=+n;if(n>=1048576)return(n/1048576).toFixed(1)+' GB';if(n>=1024)return(n/1024).toFixed(0)+' MB';return n+' KB'}"
+"function updPv(j){"
+"  pvRecOn=j.rec?1:0;"
+"  var b=$('pv_recbtn');if(b){b.className=j.rec?'btn r':'btn gray';b.innerText=j.rec?'⏹ 停止录像':'⏺ 开始录像';}"
+"  var e,sm=(j.sdkbps||0)/1000,sB=sm/8;"
+"  if(e=$('pv_sd')){if(!j.sdm){e.style.color='var(--mut)';e.innerText='未插卡';}"
+"    else if(j.rec||sm>0.05){e.style.color='#ff7b7b';e.innerText=sm.toFixed(1)+'M ('+sB.toFixed(1)+'MB/s)';}"
+"    else{e.style.color='var(--mut)';e.innerText='待机';}}"
+"  if(e=$('pv_rec')){if(j.rec){e.style.color='#ff5d5d';e.innerText='● '+fmtmmss(j.recsecs)+(j.recdrops?' 丢'+j.recdrops:'');}"
+"    else{e.style.color='var(--mut)';e.innerText='未录像';}}"
+"  if(e=$('pv_sdfree')){e.innerText=j.sdm?((j.sdfree/1024).toFixed(1)+'/'+(j.sdtotal/1024).toFixed(0)+'G'):'--';}"
+"  if(e=$('pv_main'))e.innerText=(j.f0!=null?j.f0.toFixed(0):'0')+'fps · '+(j.k0!=null?(j.k0/1000).toFixed(1)+'M':'0');"
+"  if(e=$('pv_fps'))e.innerText=(j.f2!=null?j.f2.toFixed(0):'0')+'fps · '+(j.k2!=null?(j.k2/1000).toFixed(1)+'M':'0');"
+"  if(e=$('pv_temp'))e.innerText=(j.temp!=null?j.temp.toFixed(0)+'°':'--')+(j.mmz?' · '+j.mmz.split(' ')[0]+'M':'');"
+"}"
 "function beat(){fetch('/info').then(function(r){return r.json()}).then(function(j){"
-"  $('hstat').innerHTML='<b>●</b> 在线 · '+(j.temp!=null?j.temp.toFixed(0)+'°C':'')+batx(j)+sdx(j)+(j.rec?' · <b style=\"color:#ff5d5d\">● REC</b>':'');"
-"  var e;if(e=$('pv_fps'))e.innerText=(j.f2!=null?j.f2.toFixed(1):'0');"
-"  if(e=$('pv_kbps'))e.innerText=(j.k2!=null?(j.k2/1000).toFixed(1)+'M':'0');"
-"  if(e=$('pv_temp'))e.innerText=(j.temp!=null?j.temp.toFixed(0)+'°':'--');"
+"  $('hstat').innerHTML='<b>●</b> 在线 · '+(j.temp!=null?j.temp.toFixed(0)+'°C':'')+batx(j)+sdx(j)+(j.rec?' · <b style=\"color:#ff5d5d\">● REC '+((j.sdkbps||0)/1000).toFixed(1)+'M</b>':'');"
+"  updPv(j);"
 "})['catch'](function(){$('hstat').innerText='离线'})}"
-"function pollInfo(){fetch('/info').then(function(r){return r.json()}).then(function(j){"
+"function pollInfo(){fetch('/info').then(function(r){return r.json()}).then(function(j){updPv(j);"
 "  $('s_temp').innerHTML=(j.temp!=null?j.temp.toFixed(1):'--')+'<small> °C</small>';"
 "  $('s_freq').innerHTML=(j.cpumhz?j.cpumhz:'--')+'<small> MHz</small>';"
 "  var mu=j.memtotal-j.memavail,pct=j.memtotal?Math.round(mu/j.memtotal*100):0;"
@@ -5383,6 +5404,8 @@ static void cam_wdt_stop(void)
 static void *cam_stats_thread(void *arg)
 {
     unsigned long pf[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
+    unsigned long long sd_hist[3] = {0, 0, 0};
+    int sd_idx = 0, sd_warm = 0;
     int stale_sec = 0;
     ot_unused(arg);
     while (g_sample_venc_exit == TD_FALSE) {
@@ -5394,6 +5417,14 @@ static void *cam_stats_thread(void *arg)
             g_enc_fps[i]  = (double)(f - pf[i]);
             g_enc_kbps[i] = (double)(b - pb[i]) * 8.0 / 1000.0;
             pf[i] = f; pb[i] = b;
+        }
+        {
+            unsigned long long cur_sd = g_sd_wr_bytes;
+            unsigned long long d_sd = cur_sd - sd_hist[sd_idx];
+            sd_hist[sd_idx] = cur_sd;
+            sd_idx = (sd_idx + 1) % 3;
+            if (sd_warm < 3) { sd_warm++; }
+            g_sd_wr_kbps = (sd_warm > 0) ? ((double)d_sd * 8.0 / 1000.0 / (double)sd_warm) : 0.0;
         }
         /* 仅当主码流或预览通道仍在产帧时喂狗; 若 ISP/VENC 卡死超 15 秒则停喂让硬件复位 */
         if (g_enc_fps[0] > 0.0 || g_enc_fps[2] > 0.0) {
@@ -5503,7 +5534,12 @@ static void cam_http_poweroff(int fd, const char *req)
 
 static void cam_http_info(int fd)
 {
-    char body[1024], load[64] = "0.00 0.00 0.00", ip[32] = "", kern[96] = "", temps[16] = "null";
+    char body[1536], load[64] = "0.00 0.00 0.00", ip[32] = "", kern[96] = "", temps[16] = "null";
+    char rfile[24] = "";
+    long long sdt = 0, sdf = 0;
+    int sdm = 0;
+    double rsecs = 0;
+    unsigned long rdrops = 0;
     long memtotal = 0, memavail = 0, tempm, freq;
     double uptime = 0;
     struct utsname un;
@@ -5531,17 +5567,20 @@ static void cam_http_info(int fd)
     int mmzmb = cam_mmz_used_mb();
     char mmzs[32];
     if (mmzmb >= 0) { snprintf(mmzs, sizeof(mmzs), "%d / 600 MB", mmzmb); } else { snprintf(mmzs, sizeof(mmzs), "600 MB"); }
+    sd_space(&sdt, &sdf);
+    sd_live_snap(&sdm, rfile, sizeof(rfile), &rsecs, &rdrops);
     int n = snprintf(body, sizeof(body),
         "{\"temp\":%s,\"cpumhz\":%ld,\"memtotal\":%ld,\"memavail\":%ld,\"uptime\":%.0f,\"load\":\"%s\","
         "\"f0\":%.1f,\"k0\":%.1f,\"f1\":%.1f,\"k1\":%.1f,\"f2\":%.1f,\"k2\":%.1f,"
         "\"ip\":\"%s\",\"mmz\":\"%s\",\"kern\":\"%s\",\"rec\":%d,\"mcu\":%d,"
         "\"mcufw\":%d,\"vbat\":%d,\"pwr\":%d,\"off\":%d,\"sdalert\":\"%s\",\"flip\":%d,\"vrc\":%d,\"vmbps\":%d,"
-        "\"gfix\":%d}",
+        "\"gfix\":%d,\"sdkbps\":%.1f,\"sdm\":%d,\"sdfree\":%lld,\"sdtotal\":%lld,"
+        "\"recsecs\":%.0f,\"recfile\":\"%s\",\"recdrops\":%lu}",
         temps, (freq > 0) ? freq / 1000 : 0, memtotal, memavail, uptime, load,
         g_enc_fps[0], g_enc_kbps[0], g_enc_fps[1], g_enc_kbps[1], g_enc_fps[2], g_enc_kbps[2],
         ip, mmzs, kern, g_rec_on, g_mcu_ok,
         g_mcu_ok ? g_mcu_fw : 0, g_mcu_ok ? g_mcu_vbat : 0, g_mcu_ok ? g_mcu_pwrst : 0, g_mcu_off_stage, cam_sd_alert(), g_img_flip, g_venc_rc, g_venc_mbps,
-        gps_fix_now(TD_NULL, TD_NULL, TD_NULL));
+        gps_fix_now(TD_NULL, TD_NULL, TD_NULL), g_sd_wr_kbps, sdm, sdf, sdt, rsecs, rfile, rdrops);
     cam_http_body(fd, "application/json", body, n);
 }
 
@@ -7393,6 +7432,14 @@ static void sd_space(long long *total_mb, long long *free_mb)
     *free_mb  = (long long)v.f_bavail * (long long)v.f_frsize / (1024 * 1024);
 }
 
+static void sd_live_snap(int *mounted, char *file, size_t fcap, double *secs, unsigned long *drops)
+{
+    if (mounted) { *mounted = g_sd_mounted; }
+    if (file && fcap > 0) { snprintf(file, fcap, "%s", g_rec_file); }
+    if (secs) { *secs = g_rec_secs; }
+    if (drops) { *drops = g_rec_drops; }
+}
+
 /* ---------------- 拍照存卡 ---------------- */
 static pthread_mutex_t g_photo_lock = PTHREAD_MUTEX_INITIALIZER;
 static void sd_save_photo_locked(char *out, int cap)
@@ -7440,6 +7487,7 @@ static void sd_save_photo_locked(char *out, int cap)
             return;
         }
         fflush(f); fsync(fileno(f)); fclose(f);
+        g_sd_wr_bytes += (unsigned long long)((size_t)len + exlen);
         snprintf(out, cap, "已保存 %s (%s, %d KB)", name, is4k ? "4K" : "720p", (int)((size_t)len + exlen) / 1024);
     }
 }
@@ -7671,7 +7719,7 @@ static int mp4_write_init(mp4w *m)
 
     if (b.oom) { free(b.p); return -1; }
     wn = fwrite(b.p, 1, b.n, m->f);
-    if (wn == b.n) { m->off += (long long)b.n; m->init_written = 1; }
+    if (wn == b.n) { m->off += (long long)b.n; g_sd_wr_bytes += (unsigned long long)b.n; m->init_written = 1; }
     free(b.p);
     return (wn == b.n && fflush(m->f) == 0) ? 0 : -1;
 }
@@ -7739,6 +7787,7 @@ static int mp4_flush_frag(mp4w *m, unsigned long long next_pts)
           fflush(m->f) == 0);
     if (ok) {
         m->off += (long long)(b.n + m->fdata.n);
+        g_sd_wr_bytes += (unsigned long long)(b.n + m->fdata.n);
         m->total_frames += m->fn;
         g_rec_bytes = m->off;
     }
@@ -9114,6 +9163,45 @@ static void cam_evf_draw(unsigned char *base, int stride)
         int ty = DET_H - EVF_PAD - 16 * DET_TXT_SCALE;
         cam_txt_blit(base, stride, DET_W, DET_H, EVF_PAD + 2, ty + 2, line, DET_TXT_SCALE, 0x8000);
         cam_txt_blit(base, stride, DET_W, DET_H, EVF_PAD, ty, line, DET_TXT_SCALE, 0xFFFF);
+    }
+
+    /* --- 右上角: 实时 SD 写入码率 / 录像时长 / 卡剩余容量 --- */
+    {
+        long long sdt = 0, sdf = 0;
+        int sdm = 0;
+        double rsecs = 0;
+        unsigned long rdrops = 0;
+        char r1[48], r2[48] = "";
+        int cw = 8 * DET_TXT_SCALE, lh = 16 * DET_TXT_SCALE, tx, ty = EVF_PAD;
+        sd_space(&sdt, &sdf);
+        sd_live_snap(&sdm, TD_NULL, 0, &rsecs, &rdrops);
+        if (g_rec_on) {
+            int sec = (rsecs > 0) ? (int)rsecs : 0;
+            double mbps = g_sd_wr_kbps / 1000.0;
+            (td_void)snprintf(r1, sizeof(r1), "REC %02d:%02d %.1fM", sec / 60, sec % 60, mbps);
+            if (rdrops > 0) {
+                (td_void)snprintf(r2, sizeof(r2), "SD %.1fMB/s %.1fG D%lu", mbps / 8.0, (double)sdf / 1024.0, rdrops);
+            } else {
+                (td_void)snprintf(r2, sizeof(r2), "SD %.1fMB/s %.1fG", mbps / 8.0, (double)sdf / 1024.0);
+            }
+            tx = DET_W - EVF_PAD - (int)strlen(r1) * cw;
+            cam_evf_fill(base, stride, DET_W, DET_H, tx - 22, ty + 9, tx - 10, ty + 21, 0xFC00); /* 红点 */
+            cam_txt_blit(base, stride, DET_W, DET_H, tx + 2, ty + 2, r1, DET_TXT_SCALE, 0x8000);
+            cam_txt_blit(base, stride, DET_W, DET_H, tx, ty, r1, DET_TXT_SCALE, 0xFFFF);
+            tx = DET_W - EVF_PAD - (int)strlen(r2) * cw;
+            cam_txt_blit(base, stride, DET_W, DET_H, tx + 2, ty + lh + 6, r2, DET_TXT_SCALE, 0x8000);
+            cam_txt_blit(base, stride, DET_W, DET_H, tx, ty + lh + 4, r2, DET_TXT_SCALE, rdrops ? 0xFFE0 : 0x83FF);
+        } else if (sdm) {
+            (td_void)snprintf(r1, sizeof(r1), "SD %.1f/%.0fG", (double)sdf / 1024.0, (double)sdt / 1024.0);
+            tx = DET_W - EVF_PAD - (int)strlen(r1) * cw;
+            cam_txt_blit(base, stride, DET_W, DET_H, tx + 2, ty + 2, r1, DET_TXT_SCALE, 0x8000);
+            cam_txt_blit(base, stride, DET_W, DET_H, tx, ty, r1, DET_TXT_SCALE, 0xFFFF);
+        } else {
+            (td_void)snprintf(r1, sizeof(r1), "NO SD");
+            tx = DET_W - EVF_PAD - (int)strlen(r1) * cw;
+            cam_txt_blit(base, stride, DET_W, DET_H, tx + 2, ty + 2, r1, DET_TXT_SCALE, 0x8000);
+            cam_txt_blit(base, stride, DET_W, DET_H, tx, ty, r1, DET_TXT_SCALE, 0xFFE0);
+        }
     }
 }
 
