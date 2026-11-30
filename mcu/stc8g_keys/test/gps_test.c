@@ -100,6 +100,20 @@ int main(void)
     CHECK((P1M1 & 0x40) && !(P1M0 & 0x40) && ES == 1 && SCON == 0x50 && (P_SW1 & 0xC0) == 0x80, "gps_on pin/uart");
     CHECK(TL1 == 0x8F && TH1 == 0xFD && (AUXR & 0x41) == 0x40, "baud regs");
 
+    /* 6. 只写 0x22 地址不发读 (如总线探测/异常中断), 不应提前消费 GPS 缓冲 */
+    gps_on();
+    uart_put("XY");
+    ev(SL_STAIF, 0); ev(SL_RXIF, 0x3A << 1); ev(SL_RXIF, 0x22); ev(SL_STOIF, 0);
+    i2c_read(0x20, c, 2);
+    CHECK(c[0] == 2, "write-only 0x22 should not pop: cnt=%d", c[0]);
+    i2c_read(0x22, d, 2);
+    CHECK(!memcmp(d, "XY", 2), "data after write-only 0x22 got %.2s", d);
+
+    /* 7. 上一笔事务丢了 STOP, 下一笔 SLA+W 仍能自动复位 is_reg 自愈 */
+    ev(SL_STAIF, 0); ev(SL_RXIF, 0x3A << 1); ev(SL_RXIF, 0x10); /* 故意不发 SL_STOIF */
+    ev(SL_STAIF, 0); ev(SL_RXIF, 0x3A << 1); ev(SL_RXIF, 0x11); ev(SL_RXIF, 0x02); ev(SL_STOIF, 0);
+    CHECK(reg[0x11] == 0x02, "missed-STOP recovery failed: reg[0x11]=%02x", reg[0x11]);
+
     printf(fails ? "GPS 测试: %d 项失败\n" : "GPS 测试: 全部通过\n", fails);
     return fails ? 1 : 0;
 }

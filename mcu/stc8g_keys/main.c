@@ -120,7 +120,11 @@ static unsigned char low_s, cut_s;         /* 电池低 连续秒数 */
 /* 出厂基准值: 手册 "idata 0EFH~0F0H, mV, 高字节在前" (ISP 引导程序写进 RAM).
  * SDCC 启动代码会清零整个内部 RAM, 所以在清零之前把它抄到 xdata 的最后两个字节. */
 __xdata __at(0x03FE) volatile unsigned char bgv_save[2];
+#if defined(__SDCC_VERSION_MAJOR) && (__SDCC_VERSION_MAJOR > 4 || (__SDCC_VERSION_MAJOR == 4 && __SDCC_VERSION_MINOR >= 2))
+unsigned char __sdcc_external_startup(void)
+#else
 unsigned char _sdcc_external_startup(void)   /* SDCC 4.0 的名字; 4.2 起改叫 __sdcc_external_startup */
+#endif
 {
     bgv_save[0] = *(volatile __idata unsigned char *)0xEF;
     bgv_save[1] = *(volatile __idata unsigned char *)0xF0;
@@ -135,21 +139,27 @@ void i2c_isr(void) __interrupt(24)
         I2CSLST &= ~SL_STAIF;
         is_dev = 1;
     } else if (st & SL_RXIF) {
-        I2CSLST &= ~SL_RXIF;
+        unsigned char rx = I2CRXD;
         if (is_dev) {
             is_dev = 0;
+            if (rx & 1) {
+                /* SLA+R: 此时才装填首字节, 避免写 0x22 地址时提前消费 GPS 缓冲; 先写 I2CTXD 再清标志放开时钟延展 */
+                REG_RD(ra, v);
+                I2CTXD = v;
+            } else {
+                /* SLA+W: 主动复位 is_reg, 即使前一次事务丢了 STOP 也能自愈 */
+                is_reg = 1;
+            }
         } else if (is_reg) {
             is_reg = 0;
-            ra = I2CRXD & AMASK;
-            REG_RD(ra, v);
-            I2CTXD = v;
+            ra = rx & AMASK;
         } else {
-            unsigned char a = ra, d = I2CRXD;
-            if ((a >= 0x10 && a <= 0x17) || a == 0x1A) { reg[a] = d; }
+            unsigned char a = ra;
+            if ((a >= 0x10 && a <= 0x17) || a == 0x1A) { reg[a] = rx; }
             ra = (a + 1) & AMASK;
         }
+        I2CSLST &= ~SL_RXIF;
     } else if (st & SL_TXIF) {
-        I2CSLST &= ~SL_TXIF;
         if (st & SL_ACKI) {
             I2CTXD = 0xFF;
         } else {
@@ -157,6 +167,7 @@ void i2c_isr(void) __interrupt(24)
             REG_RD(ra, v);
             I2CTXD = v;
         }
+        I2CSLST &= ~SL_TXIF;
     } else if (st & SL_STOIF) {
         I2CSLST &= ~SL_STOIF;
         is_dev = 1;
@@ -191,7 +202,7 @@ static void gps_on(void)
     TL1 = 0x8F; TH1 = 0xFD;
     TR1 = 1;
     EA = 0;
-    gps_head = 0; gps_tail = 0;
+    gps_head = 0; gps_tail = 0; gps_ovf = 0;
     EA = 1;
     SCON = 0x50;                           /* 模式 1, 允许接收 */
     RI = 0; TI = 0;
@@ -368,10 +379,10 @@ void main(void)
     __bit need_release = 0;
 
     /* 先写锁存再改口模式 (上电默认高阻, 这样不会有毛刺): */
-    P1 = 0xFF;
+    P1 = 0xBF;                             /* P1.6 = 0 (GPS RXD 关机拉低), 其余 1 */
     P3 = 0xDF;                             /* P3.5 = 0 (PWR_EN 关), 其余 1 */
     P5 = 0xFF;                             /* 灯灭 */
-    P1M1 = 0x03; P1M0 = 0x00;              /* P1.0/P1.1 高阻输入, 其余准双向 */
+    P1M1 = 0x43; P1M0 = 0x40;              /* P1.0/P1.1 高阻输入, P1.6 开漏输出 0, 其余准双向 */
     P3M1 = 0x0C; P3M0 = 0x2C;              /* P3.2/P3.3 开漏, P3.5 推挽, 其余准双向 */
     P5M1 = 0x30; P5M0 = 0x30;              /* P5.4/P5.5 开漏 */
 
