@@ -85,7 +85,7 @@ td_void imx678_set_blc_clamp_value(ot_vi_pipe vi_pipe, td_bool clamp_en)
 }
 
 const imx678_video_mode_tbl g_imx678_mode_tbl[IMX678_MODE_BUTT] = {
-    {IMX678_VMAX_4K2K_LINEAR,   IMX678_FULL_LINES_MAX,          30, 0.07,
+    {IMX678_VMAX_4K2K_LINEAR,   IMX678_FULL_LINES_MAX,          30, 0.065,
      3840, 2160, 0, OT_WDR_MODE_NONE,       "IMX678_SENSOR_8M_30FPS_LINEAR_MODE"},
 };
 
@@ -186,7 +186,7 @@ static td_void cmos_get_ae_linear_default(ot_vi_pipe vi_pipe, ot_isp_ae_sensor_d
 
     ae_sns_dft->max_int_time = sns_state->fl_std - 2; /* sub 2 */
     ae_sns_dft->min_int_time = 9; /* min 9 */
-    ae_sns_dft->max_int_time_target = 65535; /* max 65535 */
+    ae_sns_dft->max_int_time_target = IMX678_FULL_LINES_MAX - IMX678_EXP_TIME_LMT; /* up to ~15.5s starlight */
     ae_sns_dft->min_int_time_target = 9; /* min 9 */
     ae_sns_dft->ae_route_ex_valid = g_ae_route_ex_valid[vi_pipe];
     (td_void)memcpy_s(&ae_sns_dft->ae_route_attr, sizeof(ot_isp_ae_route),
