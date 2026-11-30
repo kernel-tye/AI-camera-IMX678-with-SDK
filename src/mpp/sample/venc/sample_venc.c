@@ -50,7 +50,7 @@ typedef struct {
     ot_venc_chn venc_chn[CHN_NUM_MAX];
 } sample_venc_vpss_chn;
 
-static td_bool g_sample_venc_exit = TD_FALSE;
+static volatile td_bool g_sample_venc_exit = TD_FALSE;
 
 /* *****************************************************************************
  * function : show usage
@@ -4496,7 +4496,9 @@ static void scr_probe_id(void)
            r2 == 0 ? (pm == 0x9C ? " (正常点亮)" : " (不是 0x9C, 屏没完全起来)") : "(读不到)");
 }
 
-static int cam_scr_start(void)
+static pthread_mutex_t g_scr_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int cam_scr_start_locked(void)
 {
     int ret, src;
     const sample_vo_mipi_tx_cfg *c;
@@ -4537,17 +4539,29 @@ static int cam_scr_start(void)
     return TD_SUCCESS;
 }
 
+static int cam_scr_start(void)
+{
+    int r;
+    pthread_mutex_lock(&g_scr_ctl_lock);
+    r = cam_scr_start_locked();
+    pthread_mutex_unlock(&g_scr_ctl_lock);
+    return r;
+}
+
 static void cam_scr_stop(void)
 {
     int src;
-    const sample_vo_mipi_tx_cfg *c = scr_cur_cfg();
-    if (!g_scr_running) { return; }
+    const sample_vo_mipi_tx_cfg *c;
+    pthread_mutex_lock(&g_scr_ctl_lock);
+    if (!g_scr_running) { pthread_mutex_unlock(&g_scr_ctl_lock); return; }
+    c = scr_cur_cfg();
     src = (g_scr_src >= 0 && g_scr_src < OT_VPSS_MAX_PHYS_CHN_NUM) ? g_scr_src : 2;
     (td_void)sample_comm_vpss_un_bind_vo(0, src, c->vo_config.vo_layer, 0);
     sample_comm_stop_mipi_tx(c->vo_config.vo_intf_type);
     (td_void)sample_comm_vo_stop_vo(&c->vo_config);
     if (g_scr_type) { st_power_off(); } else { scr_power_off(); }
     g_scr_running = 0;
+    pthread_mutex_unlock(&g_scr_ctl_lock);
 }
 
 /* 运行中改背光: 4.3 寸走 attiny PWM; ST7796 只有开关(转接板 BLK 脚) */
@@ -5143,15 +5157,31 @@ static void cam_osd_update(void)
     cam_chn2_draw();   /* 预览通道那一层(时间戳+对焦条+对焦框+检测框) */
 }
 
+static void cam_osd_deinit(void)
+{
+    if (g_osd_ready) {
+        ot_mpp_chn chn;
+        g_osd_ready = 0;
+        chn.mod_id = OT_ID_VENC; chn.dev_id = 0; chn.chn_id = 0;
+        (td_void)ss_mpi_rgn_detach_from_chn(OSD_HANDLE, &chn);
+        (td_void)ss_mpi_rgn_destroy(OSD_HANDLE);
+        printf("[osd] timestamp overlay released\n");
+    }
+}
+
 static void *cam_osd_thread(void *arg)
 {
     (td_void)arg;
-    while (1) {
+    while (g_sample_venc_exit == TD_FALSE) {
+        int ticks;
         cam_osd_update();
-        /* 对焦时看峰值、开检测时框要跟手 -> 5Hz; 平时 1Hz 够刷秒 */
+        /* 对焦时看峰值、开检测时框要跟手 -> 5Hz; 平时 1Hz 够刷秒, 按 200ms 切片以便退出及时响应 */
         if (g_osd_focus_en || g_peak_en || g_zebra_en ||
-            (g_npu_en && g_npu_draw && g_npu_ready)) { usleep(200000); }
-        else { sleep(1); }
+            (g_npu_en && g_npu_draw && g_npu_ready)) {
+            usleep(200000);
+        } else {
+            for (ticks = 0; ticks < 5 && g_sample_venc_exit == TD_FALSE; ticks++) { usleep(200000); }
+        }
     }
     return TD_NULL;
 }
@@ -6058,24 +6088,41 @@ static void *web_reader4k_thread(void *arg)
     return TD_NULL;
 }
 
+static int web_write_all(int fd, const void *buf, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)buf;
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) { continue; }
+            return -1;
+        }
+        p += w; n -= (size_t)w;
+    }
+    return 0;
+}
+
 /* serve newest 4K JPEG; as_download=1 forces a file download */
 static void web_http_snap4k(int fd, int as_download)
 {
-    static unsigned char sbuf[SNAP4K_CAP];   /* 必须和 g_snap4k 一样大, 否则这里再截断一次 */
+    unsigned char *sbuf = TD_NULL;
     char hdr[256];
-    int len, hn;
+    int len = 0, hn;
     if (!g_snap4k_ok) {
         const char *e = "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 18\r\nConnection: close\r\n\r\n4K channel offline";
-        (void)write(fd, e, strlen(e));
+        (void)web_write_all(fd, e, strlen(e));
         return;
     }
     pthread_mutex_lock(&g_snap4k_lock);
     len = g_snap4k_len;
-    if (len > 0) { (td_void)memcpy_s(sbuf, sizeof(sbuf), g_snap4k, len); }
+    if (len > 0) {
+        sbuf = (unsigned char *)malloc((size_t)len);
+        if (sbuf != TD_NULL) { (td_void)memcpy_s(sbuf, (size_t)len, g_snap4k, (size_t)len); }
+    }
     pthread_mutex_unlock(&g_snap4k_lock);
-    if (len <= 0) {
+    if (len <= 0 || sbuf == TD_NULL) {
         const char *e = "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nno 4K frame";
-        (void)write(fd, e, strlen(e));
+        (void)web_write_all(fd, e, strlen(e));
         return;
     }
     if (as_download) {
@@ -6085,7 +6132,8 @@ static void web_http_snap4k(int fd, int as_download)
         hn = snprintf(hdr, sizeof(hdr),
             "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len);
     }
-    if (write(fd, hdr, hn) > 0) { (void)write(fd, sbuf, len); }
+    if (web_write_all(fd, hdr, (size_t)hn) == 0) { (void)web_write_all(fd, sbuf, (size_t)len); }
+    free(sbuf);
 }
 
 /* reader thread: keep the newest MJPEG frame available */
@@ -6153,16 +6201,20 @@ static void web_http_stream(int fd)
 static void web_http_snap(int fd)
 {
     char hdr[160];
-    int len, hn;
-    static unsigned char sbuf[1024 * 1024];
+    int len = 0, hn;
+    unsigned char *sbuf = TD_NULL;
     pthread_mutex_lock(&g_web_lock);
     len = g_web_jlen;
-    if (len > 0) { (td_void)memcpy_s(sbuf, sizeof(sbuf), g_web_jpeg, len); }
+    if (len > 0) {
+        sbuf = (unsigned char *)malloc((size_t)len);
+        if (sbuf != TD_NULL) { (td_void)memcpy_s(sbuf, (size_t)len, g_web_jpeg, (size_t)len); }
+    }
     pthread_mutex_unlock(&g_web_lock);
-    if (len <= 0) { return; }
+    if (len <= 0 || sbuf == TD_NULL) { return; }
     hn = snprintf(hdr, sizeof(hdr),
         "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len);
-    if (write(fd, hdr, hn) > 0) { (void)write(fd, sbuf, len); }
+    if (web_write_all(fd, hdr, (size_t)hn) == 0) { (void)web_write_all(fd, sbuf, (size_t)len); }
+    free(sbuf);
 }
 
 /* apply brightness/contrast/saturation/hue via ISP CSC */
@@ -6870,7 +6922,7 @@ static void *rtsp_listen_thread(void *arg)
     struct sockaddr_in addr;
     struct timeval tv;
     ot_unused(arg);
-    listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    listen_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
     (td_void)memset_s(&addr, sizeof(addr), 0, sizeof(addr));
     addr.sin_family = AF_INET; addr.sin_addr.s_addr = INADDR_ANY; addr.sin_port = htons(RTSP_PORT);
@@ -6882,6 +6934,7 @@ static void *rtsp_listen_thread(void *arg)
         pthread_t ct;
         int cli = accept(listen_fd, TD_NULL, TD_NULL);
         if (cli < 0) { continue; }
+        (void)fcntl(cli, F_SETFD, FD_CLOEXEC);
         if (pthread_create(&ct, TD_NULL, rtsp_client_thread, (void *)(intptr_t)cli) == 0) { pthread_detach(ct); }
         else { close(cli); }
     }
@@ -7051,7 +7104,8 @@ static void sd_space(long long *total_mb, long long *free_mb)
 }
 
 /* ---------------- 拍照存卡 ---------------- */
-static void sd_save_photo(char *out, int cap)
+static pthread_mutex_t g_photo_lock = PTHREAD_MUTEX_INITIALIZER;
+static void sd_save_photo_locked(char *out, int cap)
 {
     static unsigned char buf[SNAP4K_CAP];
     char path[64], name[24];
@@ -7086,6 +7140,13 @@ static void sd_save_photo(char *out, int cap)
     }
     fflush(f); fsync(fileno(f)); fclose(f);
     snprintf(out, cap, "已保存 %s (%s, %d KB)", name, is4k ? "4K" : "720p", len / 1024);
+}
+
+static void sd_save_photo(char *out, int cap)
+{
+    pthread_mutex_lock(&g_photo_lock);
+    sd_save_photo_locked(out, cap);
+    pthread_mutex_unlock(&g_photo_lock);
 }
 
 /* ---------------- MP4 封装 ---------------- */
@@ -7764,7 +7825,7 @@ static void *sd_mon_thread(void *arg)
             } else { ro_said = 0; }
         }
         g_sd_present = pres;
-        sleep(1);
+        { int tk; for (tk = 0; tk < 5 && g_sample_venc_exit == TD_FALSE; tk++) { usleep(200000); } }
     }
     return TD_NULL;
 }
@@ -7979,11 +8040,23 @@ static void cam_http_sd(int fd, const char *req)
     else { cam_http_text(fd, "unknown"); }
 }
 
+static pthread_t g_sd_mon_th, g_rec_wr_th;
+static int g_sd_mon_run = 0, g_rec_wr_run = 0;
+
 static void cam_sd_start(void)
 {
-    pthread_t t1, t2;
-    if (pthread_create(&t1, TD_NULL, sd_mon_thread, TD_NULL) == 0) { pthread_detach(t1); }
-    if (pthread_create(&t2, TD_NULL, rec_writer_thread, TD_NULL) == 0) { pthread_detach(t2); }
+    if (pthread_create(&g_sd_mon_th, TD_NULL, sd_mon_thread, TD_NULL) == 0) { g_sd_mon_run = 1; }
+    if (pthread_create(&g_rec_wr_th, TD_NULL, rec_writer_thread, TD_NULL) == 0) { g_rec_wr_run = 1; }
+}
+
+static void cam_sd_stop(void)
+{
+    g_rec_on = 0;
+    pthread_mutex_lock(&g_rec_qlock);
+    pthread_cond_broadcast(&g_rec_qcond);
+    pthread_mutex_unlock(&g_rec_qlock);
+    if (g_rec_wr_run) { (td_void)pthread_join(g_rec_wr_th, TD_NULL); g_rec_wr_run = 0; }
+    if (g_sd_mon_run) { (td_void)pthread_join(g_sd_mon_th, TD_NULL); g_sd_mon_run = 0; }
 }
 /* ======================= SD 卡模块结束 ======================= */
 
@@ -8051,8 +8124,14 @@ static void *mcu_thread(void *arg)
     unsigned int last_act = 0;
     (void)arg;
     prctl(PR_SET_NAME, "cam_mcu");
-    for (;;) {
-        if (fd < 0) { fd = open(MCU_I2C_BUS, O_RDWR); if (fd < 0) { sleep(3); continue; } }
+    while (g_sample_venc_exit == TD_FALSE) {
+        if (fd < 0) {
+            fd = open(MCU_I2C_BUS, O_RDWR | O_CLOEXEC);
+            if (fd < 0) {
+                int tk; for (tk = 0; tk < 15 && g_sample_venc_exit == TD_FALSE; tk++) { usleep(200000); }
+                continue;
+            }
+        }
         if (!g_mcu_ok) {
             if (mcu_read(fd, 0x00, r, MCU_NREG) == 0 && r[0] == MCU_ID) {
                 memcpy(last_cnt, r + 3, 4);          /* 上线时的计数作为起点, 不补触发 */
@@ -8060,7 +8139,10 @@ static void *mcu_thread(void *arg)
                 g_mcu_fw = r[1];
                 g_mcu_ok = 1; fails = 0;
                 printf("[mcu] 按键板上线 fw %d%s\n", r[1], r[1] >= 2 ? " (电源板)" : "");
-            } else { sleep(3); continue; }
+            } else {
+                int tk; for (tk = 0; tk < 15 && g_sample_venc_exit == TD_FALSE; tk++) { usleep(200000); }
+                continue;
+            }
         }
         if (mcu_read(fd, 0x00, r, MCU_NREG) != 0 || r[0] != MCU_ID) {
             if (++fails >= 10) { g_mcu_ok = 0; printf("[mcu] 按键板掉线\n"); }
@@ -8145,6 +8227,7 @@ static void *mcu_thread(void *arg)
         }
         usleep(20000);
     }
+    if (fd >= 0) { close(fd); }
     return TD_NULL;
 }
 /* ======================= 按键/电源单片机结束 ======================= */
@@ -9040,7 +9123,10 @@ static void cam_npu_teardown(void)
     (td_void)sample_common_svp_npu_destroy_input(&g_npu_task);
     (td_void)sample_common_svp_npu_unload_model(0);
     g_npu_in_virt = TD_NULL;
-    g_npu_vb_virt = TD_NULL;        /* 新模型输入尺寸可能不同, VB 池重新映射 */
+    if (g_npu_vb_virt != TD_NULL) {
+        (td_void)ss_mpi_sys_munmap(g_npu_vb_virt, (td_u32)g_npu_vb_pool.pool_size);
+        g_npu_vb_virt = TD_NULL;    /* 新模型输入尺寸可能不同, VB 池重新映射 */
+    }
     g_npu_layout_logged = 0;
     pthread_mutex_lock(&g_npu_lock);
     g_npu_box_n = 0; g_npu_last_num = 0;
@@ -9449,7 +9535,7 @@ static void *cam_npu_thread(void *arg)
     (td_void)prctl(PR_SET_NAME, "cam_vis", 0, 0, 0);
     (td_void)svp_acl_rt_set_device(NPU_DEV_ID);   /* 本线程绑 NPU 设备 */
 
-    while (!g_npu_stop) {
+    while (!g_npu_stop && g_sample_venc_exit == TD_FALSE) {
         int do_npu, do_vis;
         unsigned long long now;
         if (!g_npu_en && g_npu_box_n != 0) {   /* 检测被关掉: 清空框(OSD 线程随即擦掉画面) */
@@ -9458,7 +9544,7 @@ static void *cam_npu_thread(void *arg)
             pthread_mutex_unlock(&g_npu_lock);
         }
         if (!cam_vis_want()) { usleep(200000); continue; }   /* 三个消费者都不要帧 */
-        ret = ss_mpi_vpss_get_chn_frame(0, NPU_EXT_CHN, &frame, 2000);
+        ret = ss_mpi_vpss_get_chn_frame(0, NPU_EXT_CHN, &frame, 300);
         if (ret != TD_SUCCESS) { usleep(20000); continue; }
         /* 首帧: 映射该帧所在 VB 池一次, 之后零拷贝 */
         if (g_npu_vb_virt == TD_NULL) {
@@ -9785,6 +9871,23 @@ static void cam_http_setnpu(int fd, const char *req)
     if (changed) { cam_cfg_save(); }                     /* 画面由 OSD 线程 200ms 内跟上 */
     cam_http_text(fd, "\xe5\xb7\xb2\xe4\xbf\x9d\xe5\xad\x98");  /* 已保存 */
 }
+/* 进程退出时无条件停视觉线程 + 卸模型 + 关 VPSS 扩展通道 (不能留到 vpss_deinit) */
+static void cam_npu_shutdown(void)
+{
+    if (g_npu_th_run) {
+        g_npu_stop = 1;
+        (td_void)pthread_join(g_npu_th, TD_NULL);
+        g_npu_th_run = 0;
+    }
+    if (g_npu_ready) {
+        cam_npu_teardown();
+    }
+    cam_vis_chn_stop();
+    if (g_npu_vb_virt != TD_NULL) {
+        (td_void)ss_mpi_sys_munmap(g_npu_vb_virt, (td_u32)g_npu_vb_pool.pool_size);
+        g_npu_vb_virt = TD_NULL;
+    }
+}
 /* =================== end NPU =================== */
 
 /* unified: VI -> VPSS(3 chn) -> H265 4K + H264 1080p (RTSP :554) + MJPEG 720p preview (web :8080) */
@@ -9804,7 +9907,9 @@ static td_s32 sample_venc_web(td_void)
     int listen_fd, opt = 1;
     struct sockaddr_in addr;
     struct timeval tv;
-    pthread_t reader, stats, th_main, th_sub, rtsp_th;
+    pthread_t reader, r4k, stats, th_main, th_sub, rtsp_th, mcu_th, osd_th;
+    int th_reader_ok = 0, th_r4k_ok = 0, th_stats_ok = 0;
+    int th_main_ok = 0, th_sub_ok = 0, th_rtsp_ok = 0, th_mcu_ok = 0, th_osd_ok = 0;
 
     signal(SIGPIPE, SIG_IGN);
     cam_param_mount();
@@ -9898,22 +10003,22 @@ static td_s32 sample_venc_web(td_void)
     }
 
     /* shared UDP socket for RTP */
-    g_rtp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    g_rtp_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     (td_void)memset_s(&addr, sizeof(addr), 0, sizeof(addr));
     addr.sin_family = AF_INET; addr.sin_addr.s_addr = INADDR_ANY; addr.sin_port = htons(40000);
     if (bind(g_rtp_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { addr.sin_port = 0; bind(g_rtp_fd, (struct sockaddr *)&addr, sizeof(addr)); }
 
-    pthread_create(&reader,  TD_NULL, web_reader_thread, TD_NULL);
-    if (g_snap4k_ok) { pthread_t r4k; pthread_create(&r4k, TD_NULL, web_reader4k_thread, TD_NULL); }
-    pthread_create(&stats,   TD_NULL, cam_stats_thread,  TD_NULL);
+    if (pthread_create(&reader,  TD_NULL, web_reader_thread, TD_NULL) == 0) { th_reader_ok = 1; }
+    if (g_snap4k_ok && pthread_create(&r4k, TD_NULL, web_reader4k_thread, TD_NULL) == 0) { th_r4k_ok = 1; }
+    if (pthread_create(&stats,   TD_NULL, cam_stats_thread,  TD_NULL) == 0) { th_stats_ok = 1; }
     cam_isp_apply();   /* re-apply saved ISP brightness/contrast/etc now that ISP is running */
-    pthread_create(&th_main, TD_NULL, rtsp_stream_thread, (void *)(intptr_t)0);
-    pthread_create(&th_sub,  TD_NULL, rtsp_stream_thread, (void *)(intptr_t)1);
+    if (pthread_create(&th_main, TD_NULL, rtsp_stream_thread, (void *)(intptr_t)0) == 0) { th_main_ok = 1; }
+    if (pthread_create(&th_sub,  TD_NULL, rtsp_stream_thread, (void *)(intptr_t)1) == 0) { th_sub_ok = 1; }
     ss_mpi_venc_request_idr(0, TD_TRUE);
     ss_mpi_venc_request_idr(1, TD_TRUE);
-    pthread_create(&rtsp_th, TD_NULL, rtsp_listen_thread, TD_NULL);
+    if (pthread_create(&rtsp_th, TD_NULL, rtsp_listen_thread, TD_NULL) == 0) { th_rtsp_ok = 1; }
     cam_sd_start();                 /* SD 卡: 插拔监视 + 录像写卡线程 */
-    { pthread_t mt; if (pthread_create(&mt, TD_NULL, mcu_thread, TD_NULL) == 0) { pthread_detach(mt); } }  /* 按键板 */
+    if (pthread_create(&mcu_th, TD_NULL, mcu_thread, TD_NULL) == 0) { th_mcu_ok = 1; }  /* 按键板 */
 
     /* 对焦助手: 启用 ISP AF 焦点统计(非致命). OSD: 建 region + 起每秒刷新线程. */
     cam_af_enable();
@@ -9923,7 +10028,7 @@ static td_s32 sample_venc_web(td_void)
      * 没定型的 auto_attr 写回去。 */
     if (g_wb_manual) { (td_void)cam_wb_apply(); }
     cam_osd_init();
-    { pthread_t osd_th; pthread_create(&osd_th, TD_NULL, cam_osd_thread, TD_NULL); }
+    if (pthread_create(&osd_th, TD_NULL, cam_osd_thread, TD_NULL) == 0) { th_osd_ok = 1; }
 
     /* 若已保存"启用屏幕", 现在(通道都在产帧)开屏. 默认关闭 -> 通常跳过. 非致命. */
     if (g_scr_en) { cam_scr_start(); }
@@ -9934,11 +10039,11 @@ static td_s32 sample_venc_web(td_void)
     if (!g_npu_ready && (g_peak_en || g_zebra_en)) { cam_vis_start(); }
 
 /* web server :8080 in this thread */
-    listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    listen_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
     (td_void)memset_s(&addr, sizeof(addr), 0, sizeof(addr));
     addr.sin_family = AF_INET; addr.sin_addr.s_addr = INADDR_ANY; addr.sin_port = htons(8080);
-    if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { printf("bind 8080 failed\n"); goto EXIT_ALL; }
+    if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { printf("bind 8080 failed\n"); close(listen_fd); goto EXIT_ALL; }
     listen(listen_fd, 8);
     tv.tv_sec = 1; tv.tv_usec = 0;
     setsockopt(listen_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -9948,12 +10053,39 @@ static td_s32 sample_venc_web(td_void)
         pthread_t ct;
         int cli_fd = accept(listen_fd, TD_NULL, TD_NULL);
         if (cli_fd < 0) { continue; }
+        (void)fcntl(cli_fd, F_SETFD, FD_CLOEXEC);
         if (pthread_create(&ct, TD_NULL, web_client_thread, (void *)(intptr_t)cli_fd) == 0) { pthread_detach(ct); }
         else { close(cli_fd); }
     }
     close(listen_fd);
 EXIT_ALL:
+    g_sample_venc_exit = TD_TRUE;
+    g_npu_stop = 1;
+    printf("[exit] 1/6 stopping workers...\n");
+    if (th_osd_ok)    { (td_void)pthread_join(osd_th, TD_NULL); }
+    cam_npu_shutdown();
+    if (th_rtsp_ok)   { (td_void)pthread_join(rtsp_th, TD_NULL); }
+    if (th_main_ok)   { (td_void)pthread_join(th_main, TD_NULL); }
+    if (th_sub_ok)    { (td_void)pthread_join(th_sub, TD_NULL); }
+    if (th_reader_ok) { (td_void)pthread_join(reader, TD_NULL); }
+    if (th_r4k_ok)    { (td_void)pthread_join(r4k, TD_NULL); }
+    if (th_stats_ok)  { (td_void)pthread_join(stats, TD_NULL); }
+    cam_sd_stop();
+    if (th_mcu_ok)    { (td_void)pthread_join(mcu_th, TD_NULL); }
     if (g_rtp_fd >= 0) { close(g_rtp_fd); g_rtp_fd = -1; }
+
+    printf("[exit] 2/6 stopping screen & osd overlays...\n");
+    cam_scr_stop();
+    cam_osd_deinit();
+    cam_det_rgn_release();
+
+    printf("[exit] 3/6 stopping venc chn 3/2/1/0...\n");
+    if (g_snap4k_ok) {
+        (td_void)ss_mpi_venc_stop_chn(SNAP4K_CHN);
+        (td_void)sample_comm_vpss_un_bind_venc(vpss_grp, 3, SNAP4K_CHN);
+        (td_void)sample_comm_venc_stop(SNAP4K_CHN);
+        g_snap4k_ok = 0;
+    }
     ss_mpi_venc_stop_chn(2);
     sample_comm_vpss_un_bind_venc(vpss_grp, 2, 2);
 EXIT_PVENC:
@@ -9967,13 +10099,17 @@ EXIT_MAIN:
     sample_comm_vpss_un_bind_venc(vpss_grp, 0, 0);
     sample_comm_venc_stop(0);
 EXIT_UNBIND:
+    printf("[exit] 4/6 unbind vi->vpss & vpss deinit...\n");
     sample_comm_vi_un_bind_vpss(vi_pipe, vi_chn, vpss_grp, 0);
 EXIT_VPSS:
     sample_venc_vpss_deinit(vpss_grp, &vpss_param);
 EXIT_VI:
+    printf("[exit] 5/6 vi deinit...\n");
     sample_venc_vi_deinit(&vi_cfg);
 EXIT_SYS:
+    printf("[exit] 6/6 sys exit...\n");
     sample_comm_sys_exit();
+    printf("[exit] done\n");
     return ret;
 }
 
