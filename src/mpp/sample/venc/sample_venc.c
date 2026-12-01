@@ -4666,6 +4666,7 @@ static void scr_probe_id(void)
 
 static pthread_mutex_t g_scr_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void cam_splash_start(void);
 static int cam_scr_start_locked(void)
 {
     int ret, src;
@@ -4700,6 +4701,7 @@ static int cam_scr_start_locked(void)
     ret = sample_comm_vpss_bind_vo(0, src, c->vo_config.vo_layer, 0);
     if (ret != TD_SUCCESS) { printf("[scr] bind vpss%d->vo fail %#x (画面可能不出)\n", src, ret); }
     g_scr_running = 1;
+    cam_splash_start(); /* 屏点亮瞬间从第0帧播开机动画 */
     scr_probe_id();
     printf("[scr] %s up (src vpss chn %d, bright %d, init %d, rst %d, bl %d)\n",
            g_scr_type ? "2.4in ST7796S 320x480" : "4.3in DSI 800x480",
