@@ -3681,6 +3681,18 @@ static const char g_web_html[] =
 "      <div class=\"msg\" id=\"scrmsg\"></div>"
 "      <small style=\"color:var(--mut)\">状态：<span id=\"scr_run\">--</span>。屏接板子 J5（MIPI-TX）。改屏型、引脚、旋转、来源后点保存，会自动重开屏。</small>"
 "    </div>"
+"    <div class=\"card\"><h4>🎮 屏幕菜单遥控（与单片机 4 键完全同步）</h4>"
+"      <div style=\"text-align:center;margin-bottom:10px\"><img id=\"v4\" style=\"max-width:100%;max-height:52vh;border-radius:10px;background:#000;border:1px solid var(--line)\" alt=\"screen preview\"></div>"
+"      <div class=\"btnrow\" style=\"justify-content:center\">"
+"        <button class=\"btn\" onclick=\"menuKey('menu')\">☰ 菜单开/关 (P3.7)</button>"
+"        <button class=\"btn gray\" onclick=\"menuKey('up')\">▲ 上一项</button>"
+"        <button class=\"btn gray\" onclick=\"menuKey('down')\">▼ 下一项 (P3.6)</button>"
+"        <button class=\"btn gray\" onclick=\"menuKey('left')\">◀ 减 (半按)</button>"
+"        <button class=\"btn g\" onclick=\"menuKey('ok')\">▶ 加 / 确认 (全按)</button>"
+"      </div>"
+"      <div class=\"msg\" id=\"menumsg\" style=\"text-align:center\"></div>"
+"      <div class=\"hint\">新增两个实体按键接单片机 <b>脚15 (P3.6 → 地)</b> 与 <b>脚16 (P3.7 → 地)</b>（芯片内部已有弱上拉）。平时：P3.7 呼出菜单，P3.6 启停录像，全按按菜单所选格式(JPG/DNG)拍照；菜单内：P3.6 下移，全按修改/确认，半按反向调，P3.7 秒退。20秒无操作自动隐藏。</div>"
+"    </div>"
 "  </section>"
 "  <section class=\"tab\" id=\"term\">"
 "    <div class=\"card\"><h4>摄像头终端（root · 登录后可用）</h4>"
@@ -3715,7 +3727,8 @@ static const char g_web_html[] =
 "  document.querySelectorAll('.tab').forEach(function(x){x.classList.remove('on')});$(b.dataset.t).classList.add('on');"
 "  document.querySelector('main').classList.toggle('wide',b.dataset.t=='pv'||b.dataset.t=='ai'||b.dataset.t=='img');"
 "  if(b.dataset.t=='sd'){sdLoad();sdList();tlLoad();}"
-"  if(b.dataset.t=='sys'){pollInfo();loadNet();}if(b.dataset.t=='time')pollTime();if(b.dataset.t=='rtsp')loadRtsp();if(b.dataset.t=='reg')pollReg();if(b.dataset.t=='gpio')pollGpio();if(b.dataset.t=='scr')loadScr();"
+"  if(b.dataset.t=='sys'){pollInfo();loadNet();}if(b.dataset.t=='time')pollTime();if(b.dataset.t=='rtsp')loadRtsp();if(b.dataset.t=='reg')pollReg();if(b.dataset.t=='gpio')pollGpio();"
+"  if(b.dataset.t=='scr'){loadScr();$('v4').src='/stream?'+Date.now();menuKey('');}else{if($('v4'))$('v4').removeAttribute('src');}"
 "  if(b.dataset.t=='img'){$('v2').src='/stream?'+Date.now();loadOsd();loadExp();pollExp();loadPeak();loadWb();loadZoom();}else{if($('v2'))$('v2').removeAttribute('src');fvStop();}"
 "  if(b.dataset.t=='ai'){$('v3').src='/stream?'+Date.now();loadNpu();loadModels();pollNpu();}else{if($('v3'))$('v3').removeAttribute('src');}"
 "};});"
@@ -3909,6 +3922,8 @@ static const char g_web_html[] =
 "function qZoom(z){$('z_z').value=String(z);[1,2,4,8].forEach(function(k){var b=$('qz'+k);if(b)b.className=(k==z?'btn':'btn gray')});applyZoom()}"
 "function imgQuickSnap(){msg('imgqmsg','正在保存 4K JPG…');fetch('/save').then(function(r){return r.text()}).then(function(t){msg('imgqmsg',t)})}"
 "function imgQuickRaw(){msg('imgqmsg','正在抓拍 12-bit DNG…');fetch('/saveraw').then(function(r){return r.text()}).then(function(t){msg('imgqmsg',t)})}"
+"function menuKey(k){fetch('/menu'+(k?'?k='+k:'')).then(function(r){return r.json()}).then(function(j){"
+"  msg('menumsg',j.open?('菜单已开 · ['+(j.sel+1)+'/'+j.n+'] '+j.item+' = '+j.val):'菜单已关闭（点「菜单开/关」呼出）')})['catch'](function(){})}"
 "function cscReset(){[['luma','vl'],['contr','vc'],['satu','vs'],['hue','vh']].forEach(function(p){$(p[0]).value=50;$(p[1]).innerText='50'});apply();msg('imgmsg','已恢复默认 50，点保存写入')}"
 "function loadExp(){fetch('/exp').then(function(r){return r.json()}).then(function(j){"
 "  $('e_man').value=String(j.manual);$('e_gain').value=j.gain;$('e_gainv').innerText=(j.gain/100).toFixed(1)+'x';"
@@ -4122,6 +4137,7 @@ static int  g_zebra_en = 0;        /* 过曝斑马纹 */
 static int  g_zebra_th = 235;      /* 亮度门槛 0..255, 超过就打斜纹 */
 static int  g_fcolor_en = 0;       /* 假色曝光 (False Color) */
 static int  g_guide_mode = 0;      /* 构图辅助线: 0=关 1=九宫格 2=中心十字+安全框 3=2.35:1 4=九宫格+2.35:1 */
+static int  g_photo_fmt = 0;       /* 物理快门拍照格式: 0=4K JPG 1=12-bit DNG 2=JPG+DNG */
 static int  g_vis_ms = 0;          /* 最近一次描边/斑马纹/假色计算耗时 ms (性能观察) */
 static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 #define CAM_CFG_PATHS_N 3
@@ -4162,7 +4178,7 @@ static void cam_cfg_save(void)
                "wb_manual=%d\nwb_temp=%d\nwb_shift=%d\nwb_rgain=%d\nwb_bgain=%d\nevf_en=%d\n"
                "rec_sid=%d\nrec_seg=%d\nrec_loop=%d\nrec_auto=%d\n"
                "scr_type=%d\nscr_rst=%d\nscr_bl=%d\nscr_rot=%d\nscr_init=%d\nimg_flip=%d\nvenc_rc=%d\nvenc_mbps=%d\n"
-               "osd_gps=%d\ngps_time=%d\ntz=%s\nfcolor_en=%d\nguide_mode=%d\n",
+               "osd_gps=%d\ngps_time=%d\ntz=%s\nfcolor_en=%d\nguide_mode=%d\nphoto_fmt=%d\n",
         g_cam_user, g_cam_pass, g_rtsp_auth_en, g_net_ip, g_net_mask, g_net_gw,
         g_isp_luma, g_isp_contr, g_isp_satu, g_isp_hue,
         g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_osd_en, g_osd_focus_en, g_focus_spot,
@@ -4172,7 +4188,7 @@ static void cam_cfg_save(void)
         g_wb_manual, g_wb_temp, g_wb_shift, g_wb_rgain, g_wb_bgain, g_evf_en,
         g_rec_sid, g_rec_seg, g_rec_loop, g_rec_auto,
         g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_img_flip, g_venc_rc, g_venc_mbps,
-        g_osd_gps_en, g_gps_time_en, g_cam_tz, g_fcolor_en, g_guide_mode);
+        g_osd_gps_en, g_gps_time_en, g_cam_tz, g_fcolor_en, g_guide_mode, g_photo_fmt);
         /* 注意: g_zoom* 是**故意不存**的 —— 放大对焦是临时取景动作, 见其定义处的说明 */
     pthread_mutex_unlock(&g_cfg_lock);
     fclose(f);
@@ -4232,6 +4248,7 @@ static void cam_cfg_load(void)
         else if (!strncmp(line, "zebra_th=", 9)) { g_zebra_th = atoi(line + 9); if (g_zebra_th < 100) { g_zebra_th = 100; } if (g_zebra_th > 255) { g_zebra_th = 255; } }
         else if (!strncmp(line, "fcolor_en=", 10)) { g_fcolor_en = atoi(line + 10) ? 1 : 0; }
         else if (!strncmp(line, "guide_mode=", 11)) { g_guide_mode = atoi(line + 11); if (g_guide_mode < 0 || g_guide_mode > 4) { g_guide_mode = 0; } }
+        else if (!strncmp(line, "photo_fmt=", 10)) { g_photo_fmt = atoi(line + 10); if (g_photo_fmt < 0 || g_photo_fmt > 2) { g_photo_fmt = 0; } }
         /* 白平衡也是三挡(自动/色温/手动增益), 同样别按布尔存 */
         else if (!strncmp(line, "wb_manual=", 10)) {
             g_wb_manual = atoi(line + 10);
@@ -5341,6 +5358,7 @@ static void cam_osd_deinit(void)
     }
 }
 
+static int cam_menu_is_open(void);
 static void *cam_osd_thread(void *arg)
 {
     (td_void)arg;
@@ -5348,7 +5366,9 @@ static void *cam_osd_thread(void *arg)
         int ticks;
         cam_osd_update();
         /* 对焦时看峰值、开检测时框要跟手 -> 5Hz; 平时 1Hz 够刷秒, 按 200ms 切片以便退出及时响应 */
-        if (g_osd_focus_en || g_peak_en || g_zebra_en || g_fcolor_en ||
+        if (cam_menu_is_open()) {
+            usleep(120000);
+        } else if (g_osd_focus_en || g_peak_en || g_zebra_en || g_fcolor_en ||
             (g_npu_en && g_npu_draw && g_npu_ready)) {
             usleep(200000);
         } else {
@@ -7270,6 +7290,11 @@ static void sd_save_raw(char *out, int cap);
 static void cam_http_tl(int fd);
 static void cam_http_settl(int fd, const char *req);
 static void tl_evf_snap(int *on, int *cnt, int *next_s);
+enum { CAM_KEY_MENU = 0, CAM_KEY_UP = 1, CAM_KEY_DOWN = 2, CAM_KEY_OK = 3, CAM_KEY_LEFT = 4, CAM_KEY_RIGHT = 5 };
+static int  cam_menu_is_open(void);
+static void cam_menu_key(int key);
+static void cam_menu_toast(const char *msg);
+static void cam_http_menu(int fd, const char *req);
 static void web_save_jpeg(char *out, int cap)
 {
     sd_save_photo(out, cap);
@@ -7336,7 +7361,8 @@ static void *web_client_thread(void *arg)
                    strstr(req, "GET /exec") != TD_NULL || strstr(req, "GET /sd") != TD_NULL ||
                    strstr(req, "GET /poweroff") != TD_NULL || strstr(req, "GET /setflip") != TD_NULL ||
                    strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL ||
-                   strstr(req, "GET /downraw") != TD_NULL || strstr(req, "GET /tl") != TD_NULL) {
+                   strstr(req, "GET /downraw") != TD_NULL || strstr(req, "GET /tl") != TD_NULL ||
+                   strstr(req, "GET /menu") != TD_NULL) {
             if (!authed) {
                 cam_http_401(fd);
             } else if (strstr(req, "GET /gpsfeed") != TD_NULL) {
@@ -7359,6 +7385,8 @@ static void *web_client_thread(void *arg)
                 cam_http_settl(fd, req);
             } else if (strstr(req, "GET /tl") != TD_NULL) {
                 cam_http_tl(fd);
+            } else if (strstr(req, "GET /menu") != TD_NULL) {
+                cam_http_menu(fd, req);
             } else if (strstr(req, "GET /down4k") != TD_NULL) {
                 web_http_snap4k(fd, 1);
             } else if (strstr(req, "GET /regs") != TD_NULL) {
@@ -9427,25 +9455,36 @@ static void *mcu_thread(void *arg)
             unsigned char d = (unsigned char)(r[3 + i] - last_cnt[i]);
             if (d == 0) { continue; }
             last_cnt[i] = r[3 + i];
-            if (i == 1) {                               /* 全按: 拍照存卡 */
-                char msg[128];
+            if (cam_menu_is_open()) {
+                /* 菜单打开时: P3.7(i=3)退出, P3.6(i=2)下一项, 全按(i=1)修改/确认, 半按(i=0)减/上 */
+                if (i == 3)      { cam_menu_key(CAM_KEY_MENU); }
+                else if (i == 2) { cam_menu_key(CAM_KEY_DOWN); }
+                else if (i == 1) { cam_menu_key(CAM_KEY_OK); }
+                else if (i == 0) { cam_menu_key(CAM_KEY_LEFT); }
+                continue;
+            }
+            if (i == 1) {                               /* 全按: 按菜单格式拍照存卡 */
+                char msg[128] = "", msg2[128] = "";
                 if (g_mcu_off_stage) { continue; }
                 (void)mcu_write(fd, 0x16, 10);          /* 拍照灯亮 100ms */
-                sd_save_photo(msg, sizeof(msg));
-                printf("[mcu] 快门: %s\n", msg);
+                if (g_photo_fmt == 0 || g_photo_fmt == 2) { sd_save_photo(msg, sizeof(msg)); }
+                if (g_photo_fmt == 1 || g_photo_fmt == 2) { sd_save_raw(msg2, sizeof(msg2)); }
+                printf("[mcu] 快门: %s %s\n", msg, msg2);
+                cam_menu_toast(g_photo_fmt == 1 ? "SAVED 12B DNG" : (g_photo_fmt == 2 ? "SAVED JPG+DNG" : "SAVED 4K JPG"));
                 shot_name[0] = '\0';
-                if (sscanf(msg, "已保存 %23s", shot_name) == 1 && (r[2] & 0x02)) { shot_held = 1; }
-            } else if (i == 2) {                        /* 录像键: 开/停 */
-                if (g_rec_on) { rec_stop_wait(); printf("[mcu] 停止录像\n"); }
-                else { printf("[mcu] 开始录像: %s\n", rec_start() == 0 ? "ok" : "没有卡"); }
-            } else if (i == 3) {                        /* 菜单: 开关屏 */
-                pthread_mutex_lock(&g_cfg_lock);
-                g_scr_en = g_scr_running ? 0 : 1;
-                pthread_mutex_unlock(&g_cfg_lock);
-                if (g_scr_en) { cam_scr_start(); } else { cam_scr_stop(); }
-                printf("[mcu] 屏幕 %s\n", g_scr_en ? "开" : "关");
+                if (sscanf(msg[0] ? msg : msg2, "已保存 %23s", shot_name) == 1 && (r[2] & 0x02)) { shot_held = 1; }
+            } else if (i == 2) {                        /* 新增键A (P3.6): 开/停录像 */
+                if (g_rec_on) { rec_stop_wait(); printf("[mcu] 停止录像\n"); cam_menu_toast("REC SAVED"); }
+                else {
+                    int rrc = rec_start();
+                    printf("[mcu] 开始录像: %s\n", rrc == 0 ? "ok" : "没有卡");
+                    cam_menu_toast(rrc == 0 ? "REC STARTED" : "NO SD CARD");
+                }
+            } else if (i == 3) {                        /* 新增键B (P3.7): 呼出屏幕菜单 */
+                cam_menu_key(CAM_KEY_MENU);
+                printf("[mcu] 打开屏幕菜单\n");
             } else {
-                printf("[mcu] 半按\n");                 /* 先不做动作 */
+                printf("[mcu] 半按\n");
             }
         }
 
@@ -10181,6 +10220,367 @@ static void cam_evf_draw(unsigned char *base, int stride)
     }
 }
 
+
+/* ================= MIPI 屏幕专业快捷菜单 (VPSS OVERLAYEX 1280x720) =================
+ * 大字体 (scale=3, 24x48px) 设计, 2.4 寸 ST7796S (480x320) 也能清晰一眼读出。
+ * 实体键映射 (STC8G1K08 4 键):
+ *   平时: P3.7=呼出菜单, P3.6=开/停录像, 全按=按所选格式拍照(JPG/DNG/双存)
+ *   菜单内: P3.6=下一项, 全按=修改/确认, 半按=反向调节, P3.7=退出菜单 (20秒无操作自动隐藏) */
+#define MENU_N_ITEMS   14
+#define MENU_VIS_ROWS  7
+#define MENU_TIMEOUT_S 20
+
+static pthread_mutex_t g_menu_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int g_menu_open = 0;
+static int g_menu_sel = 0;
+static int g_menu_top = 0;
+static time_t g_menu_ts = 0;
+static int g_menu_pwr_arm = 0;
+static char g_menu_toast_buf[48] = "";
+static time_t g_menu_toast_ts = 0;
+
+static const int g_menu_sh_us[] = {
+    250, 1000, 4000, 8000, 16667, 33333, 66667, 200000, 500000, 1000000, 2000000, 4000000, 8000000, 15000000
+};
+static const char *const g_menu_sh_lbl[] = {
+    "1/4000", "1/1000", "1/250", "1/125", "1/60", "1/30", "1/15", "1/5s", "0.5s", "1s", "2s", "4s", "8s", "15s"
+};
+static const int g_menu_gn_val[] = { 100, 200, 400, 800, 1600, 3200 };
+static const int g_menu_wb_k[]   = { 0, 3000, 4000, 5500, 6500, 7500 };
+
+static int cam_menu_is_open(void)
+{
+    if (!g_menu_open) { return 0; }
+    if (time(TD_NULL) - g_menu_ts >= MENU_TIMEOUT_S) {
+        g_menu_open = 0;
+        g_menu_pwr_arm = 0;
+        return 0;
+    }
+    return 1;
+}
+
+static void cam_menu_toast(const char *msg)
+{
+    pthread_mutex_lock(&g_menu_lock);
+    snprintf(g_menu_toast_buf, sizeof(g_menu_toast_buf), "%s", msg ? msg : "");
+    g_menu_toast_ts = time(TD_NULL);
+    pthread_mutex_unlock(&g_menu_lock);
+}
+
+static int menu_find_nearest(const int *arr, int n, int val)
+{
+    int i, best = 0, bd = 0x7fffffff;
+    for (i = 0; i < n; i++) {
+        int d = arr[i] - val;
+        if (d < 0) { d = -d; }
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+static void cam_menu_item_text(int idx, char *lbl, size_t lcap, char *val, size_t vcap)
+{
+    static const char *const exp_m[3] = { "P AUTO", "S TV", "M MAN" };
+    static const char *const pfmt_m[3] = { "4K JPG", "12B DNG", "JPG+DNG" };
+    static const char *const pk_m[4] = { "RED", "YELLOW", "CYAN", "WHITE" };
+    static const char *const gd_m[5] = { "OFF", "3x3 GRID", "CROSS", "2.35:1", "GRID+235" };
+    switch (idx) {
+        case 0:
+            snprintf(lbl, lcap, "EXP MODE");
+            snprintf(val, vcap, "%s", exp_m[g_exp_manual % 3]);
+            break;
+        case 1: {
+            int n = (int)(sizeof(g_menu_sh_us) / sizeof(g_menu_sh_us[0]));
+            int k = menu_find_nearest(g_menu_sh_us, n, g_exp_us);
+            snprintf(lbl, lcap, "SHUTTER");
+            snprintf(val, vcap, "%s", g_menu_sh_lbl[k]);
+            break;
+        }
+        case 2:
+            snprintf(lbl, lcap, "GAIN");
+            snprintf(val, vcap, "%dx", g_exp_gain / 100);
+            break;
+        case 3:
+            snprintf(lbl, lcap, "WB");
+            if (g_wb_manual == 0) { snprintf(val, vcap, "AUTO"); }
+            else { snprintf(val, vcap, "%dK", g_wb_temp); }
+            break;
+        case 4:
+            snprintf(lbl, lcap, "PHOTO FMT");
+            snprintf(val, vcap, "%s", pfmt_m[g_photo_fmt % 3]);
+            break;
+        case 5:
+            snprintf(lbl, lcap, "RECORD");
+            snprintf(val, vcap, "%s", g_rec_on ? "REC ON" : "STOPPED");
+            break;
+        case 6:
+            snprintf(lbl, lcap, "ZOOM");
+            snprintf(val, vcap, "%dx", g_zoom);
+            break;
+        case 7:
+            snprintf(lbl, lcap, "PEAKING");
+            snprintf(val, vcap, "%s", g_peak_en ? pk_m[g_peak_color & 3] : "OFF");
+            break;
+        case 8:
+            snprintf(lbl, lcap, "EXP AID");
+            snprintf(val, vcap, "%s", g_fcolor_en ? "FALSE COL" : (g_zebra_en ? "ZEBRA" : "OFF"));
+            break;
+        case 9:
+            snprintf(lbl, lcap, "GUIDES");
+            snprintf(val, vcap, "%s", gd_m[(g_guide_mode >= 0 && g_guide_mode <= 4) ? g_guide_mode : 0]);
+            break;
+        case 10:
+            snprintf(lbl, lcap, "AI DETECT");
+            snprintf(val, vcap, "%s", g_npu_en ? "ON" : "OFF");
+            break;
+        case 11:
+            snprintf(lbl, lcap, "EVF HUD");
+            snprintf(val, vcap, "%s", g_evf_en ? "ON" : "OFF");
+            break;
+        case 12:
+            snprintf(lbl, lcap, "POWER OFF");
+            snprintf(val, vcap, "%s", g_menu_pwr_arm ? "CONFIRM!" : "PRESS OK");
+            break;
+        case 13:
+        default:
+            snprintf(lbl, lcap, "EXIT MENU");
+            snprintf(val, vcap, "CLOSE");
+            break;
+    }
+}
+
+static void cam_vis_ensure_state(void);
+
+static void cam_menu_adjust(int idx, int dir)
+{
+    int cfg_dirty = 0;
+    if (idx != 12) { g_menu_pwr_arm = 0; }
+    switch (idx) {
+        case 0:
+            g_exp_manual = (g_exp_manual + (dir > 0 ? 1 : 2)) % 3;
+            cam_exp_apply(); cfg_dirty = 1;
+            break;
+        case 1: {
+            int n = (int)(sizeof(g_menu_sh_us) / sizeof(g_menu_sh_us[0]));
+            int k = menu_find_nearest(g_menu_sh_us, n, g_exp_us);
+            k = (k + (dir > 0 ? 1 : n - 1)) % n;
+            g_exp_us = g_menu_sh_us[k];
+            if (g_exp_manual == 0) { g_exp_manual = 1; } /* 切快门时自动进 S 挡 */
+            cam_exp_apply(); cfg_dirty = 1;
+            break;
+        }
+        case 2: {
+            int n = (int)(sizeof(g_menu_gn_val) / sizeof(g_menu_gn_val[0]));
+            int k = menu_find_nearest(g_menu_gn_val, n, g_exp_gain);
+            k = (k + (dir > 0 ? 1 : n - 1)) % n;
+            g_exp_gain = g_menu_gn_val[k];
+            g_exp_manual = 2; /* 调增益自动切 M 挡使其立即生效 */
+            cam_exp_apply(); cfg_dirty = 1;
+            break;
+        }
+        case 3: {
+            int n = (int)(sizeof(g_menu_wb_k) / sizeof(g_menu_wb_k[0]));
+            int cur = (g_wb_manual == 0) ? 0 : menu_find_nearest(g_menu_wb_k + 1, n - 1, g_wb_temp) + 1;
+            cur = (cur + (dir > 0 ? 1 : n - 1)) % n;
+            if (cur == 0) { g_wb_manual = 0; }
+            else { g_wb_manual = 1; g_wb_temp = g_menu_wb_k[cur]; }
+            cam_wb_apply(); cfg_dirty = 1;
+            break;
+        }
+        case 4:
+            g_photo_fmt = (g_photo_fmt + (dir > 0 ? 1 : 2)) % 3;
+            cfg_dirty = 1;
+            break;
+        case 5:
+            if (g_rec_on) { rec_stop_wait(); } else { (void)rec_start(); }
+            break;
+        case 6: {
+            static const int zv[4] = { 1, 2, 4, 8 };
+            int k = menu_find_nearest(zv, 4, g_zoom);
+            k = (k + (dir > 0 ? 1 : 3)) % 4;
+            g_zoom = zv[k];
+            cam_zoom_apply();
+            break;
+        }
+        case 7: {
+            /* OFF -> RED -> YELLOW -> CYAN -> OFF */
+            int st = g_peak_en ? ((g_peak_color & 3) + 1) : 0;
+            st = (st + (dir > 0 ? 1 : 3)) % 4;
+            if (st == 0) { g_peak_en = 0; }
+            else { g_peak_en = 1; g_peak_color = st - 1; }
+            cam_vis_ensure_state(); cfg_dirty = 1;
+            break;
+        }
+        case 8: {
+            /* OFF -> ZEBRA -> FALSE COLOR -> OFF */
+            int st = g_fcolor_en ? 2 : (g_zebra_en ? 1 : 0);
+            st = (st + (dir > 0 ? 1 : 2)) % 3;
+            g_zebra_en = (st == 1) ? 1 : 0;
+            g_fcolor_en = (st == 2) ? 1 : 0;
+            cam_vis_ensure_state(); cfg_dirty = 1;
+            break;
+        }
+        case 9:
+            g_guide_mode = (g_guide_mode + (dir > 0 ? 1 : 4)) % 5;
+            cfg_dirty = 1;
+            break;
+        case 10:
+            g_npu_en = g_npu_en ? 0 : 1;
+            cfg_dirty = 1;
+            break;
+        case 11:
+            g_evf_en = g_evf_en ? 0 : 1;
+            cfg_dirty = 1;
+            break;
+        case 12:
+            if (!g_menu_pwr_arm) { g_menu_pwr_arm = 1; }
+            else {
+                g_menu_pwr_arm = 0;
+                g_menu_open = 0;
+                cam_menu_toast("SHUTTING DOWN...");
+                if (g_mcu_ok && g_mcu_fw >= 2) { g_mcu_off_req = 1; }
+                else { cam_poweroff_prepare(); (void)system("(sleep 1; poweroff) >/dev/null 2>&1 &"); }
+            }
+            break;
+        case 13:
+            g_menu_open = 0;
+            g_menu_pwr_arm = 0;
+            break;
+    }
+    if (cfg_dirty) { cam_cfg_save(); }
+}
+
+static void cam_menu_key(int key)
+{
+    int do_adj = 0, adj_idx = 0, adj_dir = 0;
+    pthread_mutex_lock(&g_menu_lock);
+    g_menu_ts = time(TD_NULL);
+    if (key == CAM_KEY_MENU) {
+        g_menu_open = g_menu_open ? 0 : 1;
+        g_menu_pwr_arm = 0;
+    } else if (!g_menu_open) {
+        /* 菜单没开时按方向键不误触 */
+    } else if (key == CAM_KEY_DOWN) {
+        g_menu_sel = (g_menu_sel + 1) % MENU_N_ITEMS;
+        g_menu_pwr_arm = 0;
+    } else if (key == CAM_KEY_UP) {
+        g_menu_sel = (g_menu_sel + MENU_N_ITEMS - 1) % MENU_N_ITEMS;
+        g_menu_pwr_arm = 0;
+    } else if (key == CAM_KEY_OK || key == CAM_KEY_RIGHT) {
+        do_adj = 1; adj_idx = g_menu_sel; adj_dir = 1;
+    } else if (key == CAM_KEY_LEFT) {
+        do_adj = 1; adj_idx = g_menu_sel; adj_dir = -1;
+    }
+    if (g_menu_sel < g_menu_top) { g_menu_top = g_menu_sel; }
+    if (g_menu_sel >= g_menu_top + MENU_VIS_ROWS) { g_menu_top = g_menu_sel - MENU_VIS_ROWS + 1; }
+    pthread_mutex_unlock(&g_menu_lock);
+
+    if (do_adj) { cam_menu_adjust(adj_idx, adj_dir); }
+    cam_chn2_draw();
+}
+
+static void cam_menu_draw(unsigned char *base, int stride)
+{
+    int open, sel, top, i;
+    char toast[48] = "";
+    time_t now = time(TD_NULL);
+
+    pthread_mutex_lock(&g_menu_lock);
+    if (g_menu_open && now - g_menu_ts >= MENU_TIMEOUT_S) {
+        g_menu_open = 0;
+        g_menu_pwr_arm = 0;
+    }
+    open = g_menu_open; sel = g_menu_sel; top = g_menu_top;
+    if (g_menu_toast_buf[0] && now - g_menu_toast_ts < 2) {
+        snprintf(toast, sizeof(toast), "%s", g_menu_toast_buf);
+    }
+    pthread_mutex_unlock(&g_menu_lock);
+
+    if (!open) {
+        if (toast[0]) {
+            int tw = (int)strlen(toast) * 24;
+            int bx = (DET_W - tw - 40) / 2, by = 64;
+            cam_evf_fill(base, stride, DET_W, DET_H, bx, by, bx + tw + 40, by + 64, 0x8000);
+            cam_det_rect(base, stride, DET_W, DET_H, bx, by, bx + tw + 40, by + 64, 2, 0x83FF);
+            cam_txt_blit(base, stride, DET_W, DET_H, bx + 20, by + 8, toast, 3, 0xFFE0);
+        }
+        return;
+    }
+
+    /* 主菜单卡片: x=96..1184, y=38..682 (大字体 scale=3, 2.4寸屏依然清晰锐利) */
+    {
+        const int mx = 96, my = 38, mw = 1088, mh = 644;
+        char hdr_r[32];
+        cam_evf_fill(base, stride, DET_W, DET_H, mx, my, mx + mw, my + mh, 0x8000);
+        cam_det_rect(base, stride, DET_W, DET_H, mx, my, mx + mw, my + mh, 3, 0x83FF);
+
+        /* 标题栏 */
+        cam_evf_fill(base, stride, DET_W, DET_H, mx + 3, my + 3, mx + mw - 3, my + 66, 0x80D5);
+        cam_txt_blit(base, stride, DET_W, DET_H, mx + 24, my + 12, "CAMERA MENU", 3, 0xFFFF);
+        snprintf(hdr_r, sizeof(hdr_r), "%02d/%02d", sel + 1, MENU_N_ITEMS);
+        cam_txt_blit(base, stride, DET_W, DET_H, mx + mw - 148, my + 18, hdr_r, 2, 0x83FF);
+
+        /* 7 行可见菜单项 */
+        for (i = 0; i < MENU_VIS_ROWS && (top + i) < MENU_N_ITEMS; i++) {
+            int idx = top + i;
+            int ry = my + 78 + i * 72;
+            char lbl[24], val[24], vbuf[32];
+            int is_sel = (idx == sel);
+            cam_menu_item_text(idx, lbl, sizeof(lbl), val, sizeof(val));
+            if (is_sel) {
+                cam_evf_fill(base, stride, DET_W, DET_H, mx + 14, ry, mx + mw - 32, ry + 64, 0x819F);
+                cam_det_rect(base, stride, DET_W, DET_H, mx + 14, ry, mx + mw - 32, ry + 64, 2, 0xFFE0);
+                cam_txt_blit(base, stride, DET_W, DET_H, mx + 24, ry + 8, ">", 3, 0xFFE0);
+                snprintf(vbuf, sizeof(vbuf), "< %s >", val);
+            } else {
+                cam_evf_fill(base, stride, DET_W, DET_H, mx + 20, ry + 66, mx + mw - 36, ry + 68, 0x8C63);
+                snprintf(vbuf, sizeof(vbuf), "%s", val);
+            }
+            cam_txt_blit(base, stride, DET_W, DET_H, mx + 56, ry + 8, lbl, 3, is_sel ? 0xFFFF : 0xEF7B);
+            {
+                int vw = (int)strlen(vbuf) * 24;
+                int vx = mx + mw - 48 - vw;
+                unsigned short vc = is_sel ? 0xFFE0 : 0x83FF;
+                if (idx == 12 && g_menu_pwr_arm) { vc = 0xFC00; }
+                cam_txt_blit(base, stride, DET_W, DET_H, vx, ry + 8, vbuf, 3, vc);
+            }
+        }
+
+        /* 右侧滚动条 */
+        {
+            int sx = mx + mw - 20, sy0 = my + 78, sh = MENU_VIS_ROWS * 72 - 8;
+            int th = sh * MENU_VIS_ROWS / MENU_N_ITEMS;
+            int ty = sy0 + (sh - th) * top / (MENU_N_ITEMS - MENU_VIS_ROWS);
+            cam_evf_fill(base, stride, DET_W, DET_H, sx, sy0, sx + 10, sy0 + sh, 0x8C63);
+            cam_evf_fill(base, stride, DET_W, DET_H, sx, ty, sx + 10, ty + th, 0x83FF);
+        }
+
+        /* 底部按键提示栏 */
+        cam_evf_fill(base, stride, DET_W, DET_H, mx + 3, my + mh - 52, mx + mw - 3, my + mh - 3, 0x8842);
+        cam_txt_blit(base, stride, DET_W, DET_H, mx + 28, my + mh - 42,
+                     "P3.6:DOWN  SHUTTER:SET  HALF:PREV  P3.7:EXIT", 2, 0xCE79);
+    }
+}
+
+static void cam_http_menu(int fd, const char *req)
+{
+    char k[16] = "", lbl[24] = "", val[24] = "", j[256];
+    int n;
+    if (cam_qparam(req, "k", k, sizeof(k)) && k[0]) {
+        if (!strcmp(k, "menu"))       { cam_menu_key(CAM_KEY_MENU); }
+        else if (!strcmp(k, "up"))    { cam_menu_key(CAM_KEY_UP); }
+        else if (!strcmp(k, "down"))  { cam_menu_key(CAM_KEY_DOWN); }
+        else if (!strcmp(k, "left"))  { cam_menu_key(CAM_KEY_LEFT); }
+        else if (!strcmp(k, "right")) { cam_menu_key(CAM_KEY_RIGHT); }
+        else if (!strcmp(k, "ok"))    { cam_menu_key(CAM_KEY_OK); }
+    }
+    cam_menu_item_text(g_menu_sel, lbl, sizeof(lbl), val, sizeof(val));
+    n = snprintf(j, sizeof(j),
+        "{\"open\":%d,\"sel\":%d,\"n\":%d,\"item\":\"%s\",\"val\":\"%s\",\"pfmt\":%d}",
+        cam_menu_is_open(), g_menu_sel, MENU_N_ITEMS, lbl, val, g_photo_fmt);
+    cam_http_body(fd, "application/json", j, n);
+}
+
 static void cam_chn2_draw(void)
 {
     ot_rgn_canvas_info ci;
@@ -10270,6 +10670,7 @@ static void cam_chn2_draw(void)
             cam_txt_blit(base, stride, DET_W, DET_H, x0, ty, lab, DET_TXT_SCALE, c);
         }
     }
+    cam_menu_draw(base, stride);
     (td_void)ss_mpi_rgn_update_canvas(DET_HANDLE);
 }
 
@@ -11080,6 +11481,17 @@ static void cam_npu_switch(const char *name)
         printf("[npu] %s 启动失败, 退回 %s\n", g_npu_model, old);
         (td_void)snprintf(g_npu_model, sizeof(g_npu_model), "%s", old);
         cam_npu_start();
+    }
+}
+
+static void cam_vis_ensure_state(void)
+{
+    if (g_peak_en || g_zebra_en || g_fcolor_en) {
+        if (g_vis_chn_w == 0) { cam_vis_start(); } else { cam_vis_thread_start(); }
+    } else {
+        pthread_mutex_lock(&g_vis_lock);
+        g_vis_mw = 0; g_vis_mh = 0;
+        pthread_mutex_unlock(&g_vis_lock);
     }
 }
 

@@ -60,7 +60,7 @@
 #define FW_VER     0x03
 #define NREG       0x20          /* 普通寄存器 0x00..0x1F; 0x20..0x3F 见上 */
 #define AMASK      0x3F
-#define NKEY       2
+#define NKEY       4             /* 0=半按(P1.1) 1=全按(P1.0) 2=键A(P3.6,录像/下移) 3=键B(P3.7,菜单) */
 #define DEBOUNCE_MS 20
 
 /* 时间 (毫秒) */
@@ -81,6 +81,8 @@
 #define PWR_EN P3_5
 #define KEY_FULL (!P1_0)
 #define KEY_HALF (!P1_1)
+#define KEY_NEXT (!P3_6)         /* 脚15 P3.6 对地按键(内部准双向弱上拉): 平时录像 / 菜单下移 */
+#define KEY_MENU (!P3_7)         /* 脚16 P3.7 对地按键(内部准双向弱上拉): 进出屏幕菜单 */
 #define LED_A P5_4              /* 0 = 亮 */
 #define LED_B P5_5
 
@@ -345,6 +347,8 @@ static unsigned char read_keys(void)      /* 1=按着 */
     unsigned char k = 0;
     if (KEY_HALF) { k |= 0x01; }
     if (KEY_FULL) { k |= 0x02; }
+    if (KEY_NEXT) { k |= 0x04; }
+    if (KEY_MENU) { k |= 0x08; }
     return k;
 }
 
@@ -383,7 +387,8 @@ void main(void)
     P3 = 0xDF;                             /* P3.5 = 0 (PWR_EN 关), 其余 1 */
     P5 = 0xFF;                             /* 灯灭 */
     P1M1 = 0x43; P1M0 = 0x40;              /* P1.0/P1.1 高阻输入, P1.6 开漏输出 0, 其余准双向 */
-    P3M1 = 0x0C; P3M0 = 0x2C;              /* P3.2/P3.3 开漏, P3.5 推挽, 其余准双向 */
+    P3M1 = 0x0C; P3M0 = 0x2C;              /* P3.2/P3.3 开漏, P3.5 推挽, P3.6/P3.7 准双向(内上拉) */
+    P3_6 = 1; P3_7 = 1;
     P5M1 = 0x30; P5M0 = 0x30;              /* P5.4/P5.5 开漏 */
 
     P_SW2 = 0x80 | 0x30;                   /* EAXFR=1; I2C_S=11 -> SCL P3.2 SDA P3.3 */
@@ -516,6 +521,8 @@ void main(void)
         reg[0x02] = key_stable;
         reg[0x03] = key_cnt[0];
         reg[0x04] = key_cnt[1];
+        reg[0x05] = key_cnt[2];
+        reg[0x06] = key_cnt[3];
         for (i = 0; i < 4; i++) {
             if (reg[0x14 + i]) { led_pulse[i] = reg[0x14 + i]; reg[0x14 + i] = 0; }
         }

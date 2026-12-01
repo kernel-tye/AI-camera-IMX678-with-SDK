@@ -8,6 +8,7 @@
 
 volatile unsigned char P1, P3, P5, P1M1, P1M0, P3M1, P3M0, P5M1, P5M0, P_SW2, AUXR, TMOD, TL0, TH0;
 volatile unsigned char TR0, ET0, EA, PCON, WKTCL, WKTCH, ADC_CONTR, ADC_RES, ADC_RESL, ADCCFG, ADCTIM;
+volatile unsigned char P3_6 = 1, P3_7 = 1;
 volatile unsigned char P1_0 = 1, P1_1 = 1, P1_6, P3_2, P3_3, P3_5, P5_4, P5_5;
 volatile unsigned char P_SW1, SCON, SBUF, RI, TI, ES, TR1, TL1, TH1;
 volatile unsigned char I2CCFG, I2CMSCR, I2CMSST, I2CSLCR, I2CSLST, I2CSLADR, I2CTXD, I2CRXD;
@@ -86,7 +87,7 @@ static void reset_all(void)
     cam_present = 1; cam_boot_ms = 5000; cam_ack = 1; cam_ack_delay = 2000; cam_self_off_t = 0;
     cam_t0 = ack_t0 = 0; n_rise = n_fall = 0; last_pwr = 0; ledb_toggles = 0; last_ledb = 1;
     ledb_toggles_win[0] = ledb_toggles_win[1] = 0;
-    P1_0 = P1_1 = 1; P3_5 = 0; P5_4 = P5_5 = 1; I2CCFG = 0;
+    P1_0 = P1_1 = 1; P3_5 = 0; P3_6 = 1; P3_7 = 1; P5_4 = P5_5 = 1; I2CCFG = 0;
     /* 真芯片上电 RAM 会被清零, 这里手动清 */
     memset((void *)reg, 0, sizeof(reg)); memset(key_cnt, 0, sizeof(key_cnt)); memset(led_pulse, 0, sizeof(led_pulse));
     key_stable = 0; ms = 0; state = 0; st_ms = 0; full_hold_ms = 0; vbat = 0; low_s = cut_s = 0; cam_seen = 0; tick = 0;
