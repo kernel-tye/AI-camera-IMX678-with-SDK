@@ -3269,7 +3269,7 @@ static const char g_web_html[] =
 "  <div class=\"lpanel\">"
 "    <div class=\"box\">"
 "      <div class=\"lg\">甜</div>"
-"      <h2>甜源创新</h2><p>IMX678 · 4K 智能相机管理后台</p>"
+"      <h2>山东甜源创新</h2><p>IMX678 · 4K 智能相机管理后台</p>"
 "      <div class=\"fld\"><label>用户名</label><input type=\"text\" id=\"lu\" placeholder=\"用户名\" value=\"admin\" autocomplete=\"username\"></div>"
 "      <div class=\"fld\"><label>密码</label><input type=\"password\" id=\"lp\" placeholder=\"密码\" autocomplete=\"current-password\" onkeydown=\"if(event.key=='Enter')doLogin()\"></div>"
 "      <button onclick=\"doLogin()\">登 录</button>"
@@ -3689,6 +3689,7 @@ static const char g_web_html[] =
 "        <button class=\"btn gray\" onclick=\"menuKey('down')\">▼ 下一项 (P3.6)</button>"
 "        <button class=\"btn gray\" onclick=\"menuKey('left')\">◀ 减 (半按)</button>"
 "        <button class=\"btn g\" onclick=\"menuKey('ok')\">▶ 加 / 确认 (全按)</button>"
+"        <button class=\"btn gray\" onclick=\"playSplash()\">🎬 重播开机动画</button>"
 "      </div>"
 "      <div class=\"msg\" id=\"menumsg\" style=\"text-align:center\"></div>"
 "      <div class=\"hint\">新增两个实体按键接单片机 <b>脚15 (P3.6 → 地)</b> 与 <b>脚16 (P3.7 → 地)</b>（芯片内部已有弱上拉）。平时：P3.7 呼出菜单，P3.6 启停录像，全按按菜单所选格式(JPG/DNG)拍照；菜单内：P3.6 下移，全按修改/确认，半按反向调，P3.7 秒退。20秒无操作自动隐藏。</div>"
@@ -3922,6 +3923,7 @@ static const char g_web_html[] =
 "function qZoom(z){$('z_z').value=String(z);[1,2,4,8].forEach(function(k){var b=$('qz'+k);if(b)b.className=(k==z?'btn':'btn gray')});applyZoom()}"
 "function imgQuickSnap(){msg('imgqmsg','正在保存 4K JPG…');fetch('/save').then(function(r){return r.text()}).then(function(t){msg('imgqmsg',t)})}"
 "function imgQuickRaw(){msg('imgqmsg','正在抓拍 12-bit DNG…');fetch('/saveraw').then(function(r){return r.text()}).then(function(t){msg('imgqmsg',t)})}"
+"function playSplash(){msg('menumsg','正在播放山东甜源创新开机动画 (2.4s)…');fetch('/splash')['catch'](function(){})}"
 "function menuKey(k){fetch('/menu'+(k?'?k='+k:'')).then(function(r){return r.json()}).then(function(j){"
 "  msg('menumsg',j.open?('菜单已开 · ['+(j.sel+1)+'/'+j.n+'] '+j.item+' = '+j.val):'菜单已关闭（点「菜单开/关」呼出）')})['catch'](function(){})}"
 "function cscReset(){[['luma','vl'],['contr','vc'],['satu','vs'],['hue','vh']].forEach(function(p){$(p[0]).value=50;$(p[1]).innerText='50'});apply();msg('imgmsg','已恢复默认 50，点保存写入')}"
@@ -4055,6 +4057,7 @@ static const char g_web_html[] =
 #include <sys/mman.h>
 #include "ot_common_region.h"
 #include "ss_mpi_region.h"
+#include "cam_splash_assets.h"
 
 /* shared credentials: web login + optional RTSP basic-auth */
 static char g_cam_user[32] = "admin";
@@ -5359,6 +5362,9 @@ static void cam_osd_deinit(void)
 }
 
 static int cam_menu_is_open(void);
+static int cam_splash_active(void);
+static void cam_splash_start(void);
+static void cam_splash_skip(void);
 static void *cam_osd_thread(void *arg)
 {
     (td_void)arg;
@@ -5366,7 +5372,9 @@ static void *cam_osd_thread(void *arg)
         int ticks;
         cam_osd_update();
         /* 对焦时看峰值、开检测时框要跟手 -> 5Hz; 平时 1Hz 够刷秒, 按 200ms 切片以便退出及时响应 */
-        if (cam_menu_is_open()) {
+        if (cam_splash_active()) {
+            usleep(40000); /* 25fps 丝滑播放开机动画 */
+        } else if (cam_menu_is_open()) {
             usleep(120000);
         } else if (g_osd_focus_en || g_peak_en || g_zebra_en || g_fcolor_en ||
             (g_npu_en && g_npu_draw && g_npu_ready)) {
@@ -7362,7 +7370,7 @@ static void *web_client_thread(void *arg)
                    strstr(req, "GET /poweroff") != TD_NULL || strstr(req, "GET /setflip") != TD_NULL ||
                    strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL ||
                    strstr(req, "GET /downraw") != TD_NULL || strstr(req, "GET /tl") != TD_NULL ||
-                   strstr(req, "GET /menu") != TD_NULL) {
+                   strstr(req, "GET /menu") != TD_NULL || strstr(req, "GET /splash") != TD_NULL) {
             if (!authed) {
                 cam_http_401(fd);
             } else if (strstr(req, "GET /gpsfeed") != TD_NULL) {
@@ -7387,6 +7395,9 @@ static void *web_client_thread(void *arg)
                 cam_http_tl(fd);
             } else if (strstr(req, "GET /menu") != TD_NULL) {
                 cam_http_menu(fd, req);
+            } else if (strstr(req, "GET /splash") != TD_NULL) {
+                cam_splash_start();
+                cam_http_text(fd, "ok");
             } else if (strstr(req, "GET /down4k") != TD_NULL) {
                 web_http_snap4k(fd, 1);
             } else if (strstr(req, "GET /regs") != TD_NULL) {
@@ -9861,6 +9872,7 @@ static void cam_chn2_rgn_init(void)
         if (r == TD_SUCCESS) {
             g_det_rgn_on_vpss = 1;
             g_det_rgn_ready = 1;
+            cam_splash_start();
             printf("[osd] chn2 overlay up on VPSS (OVERLAYEX %dx%d: 网页和屏幕都有)\n", DET_W, DET_H);
             return;
         }
@@ -10453,6 +10465,7 @@ static void cam_menu_adjust(int idx, int dir)
 static void cam_menu_key(int key)
 {
     int do_adj = 0, adj_idx = 0, adj_dir = 0;
+    cam_splash_skip();
     pthread_mutex_lock(&g_menu_lock);
     g_menu_ts = time(TD_NULL);
     if (key == CAM_KEY_MENU) {
@@ -10581,6 +10594,174 @@ static void cam_http_menu(int fd, const char *req)
     cam_http_body(fd, "application/json", j, n);
 }
 
+
+/* ================= 山东甜源创新 MIPI 屏幕开机动画 (2.4s · 25fps · 2-bit 抗锯齿) ================= */
+#define SPLASH_DUR_MS 2400LL
+static volatile long long g_splash_t0_ms = 0;
+
+static long long splash_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static void cam_splash_start(void)
+{
+    g_splash_t0_ms = splash_mono_ms();
+}
+
+static void cam_splash_skip(void)
+{
+    g_splash_t0_ms = 0;
+}
+
+static int cam_splash_active(void)
+{
+    long long t0 = g_splash_t0_ms;
+    if (t0 <= 0) { return 0; }
+    if (splash_mono_ms() - t0 >= SPLASH_DUR_MS) {
+        g_splash_t0_ms = 0;
+        return 0;
+    }
+    return 1;
+}
+
+/* Blit 2-bit packed bitmap (4 px/byte, MSB first) with rectangular clip window */
+static void splash_blit_2b(unsigned char *base, int stride,
+                           const unsigned char *src, int sw, int sh,
+                           int dx, int dy, int clip_x1, int clip_y0,
+                           const unsigned short pal[4])
+{
+    int r, c;
+    int row_bytes = sw / 4;
+    if (clip_y0 < 0) { clip_y0 = 0; }
+    if (clip_x1 > sw) { clip_x1 = sw; }
+    for (r = clip_y0; r < sh; r++) {
+        int py = dy + r;
+        const unsigned char *sr;
+        unsigned short *dr;
+        if (py < 0 || py >= DET_H) { continue; }
+        sr = src + (size_t)r * (size_t)row_bytes;
+        dr = (unsigned short *)(base + (size_t)py * (size_t)stride);
+        for (c = 0; c < clip_x1; c++) {
+            int px = dx + c;
+            unsigned char v;
+            if (px < 0 || px >= DET_W) { continue; }
+            v = (unsigned char)((sr[c >> 2] >> (6 - ((c & 3) << 1))) & 3u);
+            if (v) { dr[px] = pal[v]; }
+        }
+    }
+}
+
+/* Returns 1 if splash frame was rendered (caller skips normal HUD/menu), 0 if done */
+static int cam_splash_draw(unsigned char *base, int stride)
+{
+    static const unsigned short pal_logo[4] = { 0x8000, 0x8CEB, 0xAFBF, 0xFFFF }; /* 抗锯齿: 深蓝青 -> 冰青 -> 纯白 */
+    static const unsigned short pal_txt[4]  = { 0x8000, 0x994D, 0xD73C, 0xFFFF };
+    long long t0 = g_splash_t0_ms, dt;
+    float p;
+    int open_half = 0, y;
+
+    if (t0 <= 0) { return 0; }
+    dt = splash_mono_ms() - t0;
+    if (dt >= SPLASH_DUR_MS) {
+        g_splash_t0_ms = 0;
+        return 0;
+    }
+    p = (float)dt / (float)SPLASH_DUR_MS;
+
+    /* 0.88..1.00: 电影快门帘幕上下拉开, 露出身后的实时取景画面 */
+    if (p > 0.88f) {
+        float op = (p - 0.88f) / 0.12f;
+        open_half = (int)(op * (float)(DET_H / 2));
+        if (open_half > DET_H / 2) { open_half = DET_H / 2; }
+    }
+
+    /* 填充深邃黑底 (中间拉开区保留 0x0000 全透明露出画面) */
+    for (y = 0; y < DET_H; y++) {
+        if (open_half > 0 && y >= (DET_H / 2 - open_half) && y < (DET_H / 2 + open_half)) {
+            continue;
+        }
+        {
+            unsigned short *row = (unsigned short *)(base + (size_t)y * (size_t)stride);
+            int x;
+            for (x = 0; x < DET_W; x++) { row[x] = 0x8422; } /* 深曜石黑蓝 #080810 (A=1) */
+        }
+    }
+    if (open_half > 0) {
+        /* 帘幕青色亮边 */
+        int yt = DET_H / 2 - open_half;
+        int yb = DET_H / 2 + open_half;
+        cam_evf_fill(base, stride, DET_W, DET_H, 0, yt - 2, DET_W, yt + 1, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, 0, yb, DET_W, yb + 3, 0x83FF);
+        return 1;
+    }
+
+    /* 1) 四角青色取景框从中心平滑展开 (p: 0.00 -> 0.28) */
+    {
+        float bp = (p < 0.28f) ? (p / 0.28f) : 1.0f;
+        /* ease-out cubic */
+        float e = 1.0f - (1.0f - bp) * (1.0f - bp) * (1.0f - bp);
+        int bx0 = 360 - (int)(272.0f * e);
+        int by0 = 210 - (int)(152.0f * e);
+        int bx1 = DET_W - bx0;
+        int by1 = DET_H - by0;
+        int bl = 54, bt = 4;
+        cam_evf_fill(base, stride, DET_W, DET_H, bx0, by0, bx0 + bl, by0 + bt, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx0, by0, bx0 + bt, by0 + bl, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx1 - bl, by0, bx1, by0 + bt, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx1 - bt, by0, bx1, by0 + bl, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx0, by1 - bt, bx0 + bl, by1, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx0, by1 - bl, bx0 + bt, by1, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx1 - bl, by1 - bt, bx1, by1, 0x83FF);
+        cam_evf_fill(base, stride, DET_W, DET_H, bx1 - bt, by1 - bl, bx1, by1, 0x83FF);
+    }
+
+    /* 2) 圆形徽标自下而上浮现: 海浪 -> 亭台 -> 明月圆环 (p: 0.12 -> 0.50) */
+    if (p >= 0.12f) {
+        float lp = (p < 0.50f) ? ((p - 0.12f) / 0.38f) : 1.0f;
+        int reveal_h = (int)(lp * (float)SPLASH_LOGO_H);
+        int y_clip = SPLASH_LOGO_H - reveal_h;
+        splash_blit_2b(base, stride, g_splash_logo_2b, SPLASH_LOGO_W, SPLASH_LOGO_H,
+                       200, 198, SPLASH_LOGO_W, y_clip, pal_logo);
+    }
+
+    /* 3) 「山东甜源创新」中文品牌字由左向右展开 + 青色亮线 + 英文副标 (p: 0.30 -> 0.62) */
+    if (p >= 0.30f) {
+        float tp = (p < 0.62f) ? ((p - 0.30f) / 0.32f) : 1.0f;
+        int rev_w = (int)(tp * (float)SPLASH_TITLE_W);
+        splash_blit_2b(base, stride, g_splash_title_2b, SPLASH_TITLE_W, SPLASH_TITLE_H,
+                       486, 232, rev_w, 0, pal_txt);
+        /* 青色分隔线 */
+        cam_evf_fill(base, stride, DET_W, DET_H, 496, 336, 496 + (int)(tp * 524.0f), 340, 0x83FF);
+    }
+    if (p >= 0.48f) {
+        cam_txt_blit(base, stride, DET_W, DET_H, 496, 358, "SHANDONG TIANYUAN INNOVATION", 2, 0x83FF);
+        cam_txt_blit(base, stride, DET_W, DET_H, 496, 398, "IMX678  4K 12-BIT CAMERA", 2, 0xCE79);
+    }
+
+    /* 4) 底部流光进度条 + 硬件自检状态 (p: 0.18 -> 0.85) */
+    {
+        float gp = (p < 0.18f) ? 0.0f : ((p < 0.85f) ? ((p - 0.18f) / 0.67f) : 1.0f);
+        int px0 = 260, py0 = 548, pw = 760, ph = 14;
+        int fillw = (int)(gp * (float)(pw - 4));
+        char stline[64];
+        cam_evf_fill(base, stride, DET_W, DET_H, px0, py0, px0 + pw, py0 + ph, 0x8844);
+        cam_det_rect(base, stride, DET_W, DET_H, px0, py0, px0 + pw, py0 + ph, 1, 0x994D);
+        if (fillw > 0) {
+            cam_evf_fill(base, stride, DET_W, DET_H, px0 + 2, py0 + 2, px0 + 2 + fillw, py0 + ph - 2, 0x83FF);
+        }
+        snprintf(stline, sizeof(stline), "ISP OK   NPU %s   SD %s",
+                 g_npu_ready ? "OK" : "..", g_sd_mounted ? "READY" : "NONE");
+        {
+            int tw = (int)strlen(stline) * 16;
+            cam_txt_blit(base, stride, DET_W, DET_H, (DET_W - tw) / 2, 582, stline, 2, 0x87F0);
+        }
+    }
+    return 1;
+}
+
 static void cam_chn2_draw(void)
 {
     ot_rgn_canvas_info ci;
@@ -10598,6 +10779,10 @@ static void cam_chn2_draw(void)
     stride = (int)ci.stride;
     (td_void)memset_s(base, (size_t)stride * ci.size.height, 0, (size_t)stride * ci.size.height);
 
+    if (cam_splash_draw(base, stride)) {
+        (td_void)ss_mpi_rgn_update_canvas(DET_HANDLE);
+        return;
+    }
     cam_vis_blit(base, stride);      /* 先铺假色/描边/斑马纹, 构图线与文字画在上面 */
     cam_guide_draw(base, stride);    /* 构图辅助线 / 电影遮幅 */
 

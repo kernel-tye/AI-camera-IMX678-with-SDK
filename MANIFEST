@@ -5,6 +5,7 @@ mpp/sample/Makefile.param
 mpp/sample/common/sample_comm_vi.c
 mpp/sample/common/sample_comm_isp.c
 mpp/sample/venc/sample_venc.c
+mpp/sample/venc/cam_splash_assets.h
 # venc/Makefile: TARGET 从"每个 .c 一个可执行"改成单一 sample_venc(否则多出来的 .c
 # 会各自变成一个 target 而不是链进来), 外加 -I../svp/common 找 svp_npu 头文件
 mpp/sample/venc/Makefile
