@@ -3602,7 +3602,7 @@ static const char g_web_html[] =
 "        <div class=\"stat\"><div class=\"k\">负载 1/5/15</div><div class=\"n\" id=\"s_load\" style=\"font-size:15px\">--</div></div>"
 "        <div class=\"stat\"><div class=\"k\">电池</div><div class=\"n\" id=\"s_bat\">--</div></div>"
 "      </div>"
-"      <div class=\"btnrow\" style=\"margin-top:10px\"><button class=\"btn gray\" style=\"background:#8e2b2b\" onclick=\"powerOff()\">关机</button></div>"
+"      <div class=\"btnrow\" style=\"margin-top:10px\"><button class=\"btn gray\" onclick=\"rebootCam()\">🔄 重启相机</button><button class=\"btn gray\" style=\"background:#8e2b2b\" onclick=\"powerOff()\">关机</button></div>"
 "      <div class=\"msg\" id=\"pwrmsg\"></div>"
 "    </div>"
 "    <div class=\"card\"><h4>编码流</h4>"
@@ -3635,7 +3635,19 @@ static const char g_web_html[] =
 "        <tr><td>IP 地址</td><td id=\"s_ip\">--</td></tr>"
 "        <tr><td>MMZ 已用/总</td><td id=\"s_mmz\">--</td></tr>"
 "        <tr><td>内核</td><td id=\"s_kern\">--</td></tr>"
+"        <tr><td>固件编译</td><td id=\"ota_ver\">--</td></tr>"
 "      </table>"
+"    </div>"
+"    <div class=\"card\"><h4>固件在线升级 (OTA · mtd5)</h4>"
+"      <div class=\"fld\"><label>选择固件包 (user.squashfs，最大 21.0 MB)</label><input type=\"file\" id=\"ota_file\" accept=\".squashfs,.bin\" onchange=\"otaPick()\"></div>"
+"      <div class=\"hint\" id=\"ota_finfo\">仅写入应用分区 /dev/mtd5（U-Boot / 内核 / rootfs 不动，支持 SHA-256 端到端校验与回读核验）</div>"
+"      <div class=\"bar\" style=\"margin:10px 0;height:10px\"><i id=\"ota_bar\" style=\"width:0;transition:width .25s\"></i></div>"
+"      <div class=\"msg\" id=\"otamsg\" style=\"min-height:18px;font-weight:600\"></div>"
+"      <div class=\"btnrow\" style=\"margin-top:8px;flex-wrap:wrap\">"
+"        <button class=\"btn g\" id=\"ota_btn\" onclick=\"otaStart()\">⬆️ 上传并升级</button>"
+"        <button class=\"btn gray\" id=\"ota_sd_btn\" style=\"display:none\" onclick=\"otaFromSd()\">💾 从 SD 卡升级</button>"
+"      </div>"
+"      <small style=\"color:var(--warn);display:block;margin-top:6px\">升级约需 100 秒，刷写完成将自动硬重启；刷写期间请勿断电</small>"
 "    </div>"
 "  </section>"
 "  <section class=\"tab\" id=\"reg\">"
@@ -3728,7 +3740,7 @@ static const char g_web_html[] =
 "  document.querySelectorAll('.tab').forEach(function(x){x.classList.remove('on')});$(b.dataset.t).classList.add('on');"
 "  document.querySelector('main').classList.toggle('wide',b.dataset.t=='pv'||b.dataset.t=='ai'||b.dataset.t=='img');"
 "  if(b.dataset.t=='sd'){sdLoad();sdList();tlLoad();}"
-"  if(b.dataset.t=='sys'){pollInfo();loadNet();}if(b.dataset.t=='time')pollTime();if(b.dataset.t=='rtsp')loadRtsp();if(b.dataset.t=='reg')pollReg();if(b.dataset.t=='gpio')pollGpio();"
+"  if(b.dataset.t=='sys'){pollInfo();loadNet();loadOta();}if(b.dataset.t=='time')pollTime();if(b.dataset.t=='rtsp')loadRtsp();if(b.dataset.t=='reg')pollReg();if(b.dataset.t=='gpio')pollGpio();"
 "  if(b.dataset.t=='scr'){loadScr();$('v4').src='/stream?'+Date.now();menuKey('');}else{if($('v4'))$('v4').removeAttribute('src');}"
 "  if(b.dataset.t=='img'){$('v2').src='/stream?'+Date.now();loadOsd();loadExp();pollExp();loadPeak();loadWb();loadZoom();}else{if($('v2'))$('v2').removeAttribute('src');fvStop();}"
 "  if(b.dataset.t=='ai'){$('v3').src='/stream?'+Date.now();loadNpu();loadModels();pollNpu();}else{if($('v3'))$('v3').removeAttribute('src');}"
@@ -3873,6 +3885,80 @@ static const char g_web_html[] =
 "  return (j.pwr&2)?' · <b style=\"color:#ff5d5d\">'+t.slice(3)+' 电量低</b>':t}"
 "function powerOff(){if(!confirm('确定关机？会先停止录像、卸载存储卡，然后断电。'))return;"
 "  fetch('/poweroff?yes=1').then(function(r){return r.text()}).then(function(t){msg('pwrmsg',t)})['catch'](function(){msg('pwrmsg','请求失败')})}"
+"function rebootCam(){if(!confirm('确定重启相机？会先同步卸载 SD 卡，约 35 秒后恢复在线。'))return;"
+"  fetch('/reboot?yes=1').then(function(r){return r.text()}).then(function(t){msg('pwrmsg',t);otaWaitBack()})['catch'](function(){msg('pwrmsg','请求失败')})}"
+"/* pure-JS SHA-256 (works over plain HTTP without crypto.subtle) */"
+"function sha256Hex(ab){var K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,"
+"  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,"
+"  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,"
+"  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,"
+"  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,"
+"  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,"
+"  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,"
+"  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];"
+"  var H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];"
+"  var u=new Uint8Array(ab),n=u.length,bl=((n+9+63)>>6)<<6,b=new Uint8Array(bl);b.set(u);b[n]=0x80;"
+"  var hi=Math.floor(n/536870912),lo=(n*8)>>>0;"
+"  b[bl-8]=(hi>>>24)&255;b[bl-7]=(hi>>>16)&255;b[bl-6]=(hi>>>8)&255;b[bl-5]=hi&255;"
+"  b[bl-4]=(lo>>>24)&255;b[bl-3]=(lo>>>16)&255;b[bl-2]=(lo>>>8)&255;b[bl-1]=lo&255;"
+"  var w=new Int32Array(64);"
+"  for(var off=0;off<bl;off+=64){"
+"    for(var i=0;i<16;i++)w[i]=(b[off+i*4]<<24)|(b[off+i*4+1]<<16)|(b[off+i*4+2]<<8)|b[off+i*4+3];"
+"    for(i=16;i<64;i++){var x=w[i-15],y=w[i-2];"
+"      var s0=((x>>>7)|(x<<25))^((x>>>18)|(x<<14))^(x>>>3);"
+"      var s1=((y>>>17)|(y<<15))^((y>>>19)|(y<<13))^(y>>>10);"
+"      w[i]=(w[i-16]+s0+w[i-7]+s1)|0;}"
+"    var a=H[0],bv=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];"
+"    for(i=0;i<64;i++){"
+"      var S1=((e>>>6)|(e<<26))^((e>>>11)|(e<<21))^((e>>>25)|(e<<7));"
+"      var ch=(e&f)^((~e)&g),t1=(h+S1+ch+K[i]+w[i])|0;"
+"      var S0=((a>>>2)|(a<<30))^((a>>>13)|(a<<19))^((a>>>22)|(a<<10));"
+"      var mj=(a&bv)^(a&c)^(bv&c),t2=(S0+mj)|0;"
+"      h=g;g=f;f=e;e=(d+t1)|0;d=c;c=bv;bv=a;a=(t1+t2)|0;}"
+"    H[0]=(H[0]+a)|0;H[1]=(H[1]+bv)|0;H[2]=(H[2]+c)|0;H[3]=(H[3]+d)|0;"
+"    H[4]=(H[4]+e)|0;H[5]=(H[5]+f)|0;H[6]=(H[6]+g)|0;H[7]=(H[7]+h)|0;}"
+"  var out='';for(var i=0;i<8;i++)out+=('00000000'+(H[i]>>>0).toString(16)).slice(-8);return out;}"
+"/* OTA UI */"
+"var otaSha='',otaPollT=null,otaSdFile='';"
+"function loadOta(){fetch('/otastatus').then(function(r){return r.json()}).then(function(j){"
+"  if($('ota_ver'))$('ota_ver').innerText=j.ver||'--';"
+"  otaSdFile=j.sd_file||'';"
+"  var sb=$('ota_sd_btn');if(sb){if(otaSdFile){sb.style.display='';sb.innerText='💾 从 SD 卡升级 ('+otaSdFile+' · '+(j.sd_size/1048576).toFixed(1)+'MB)';}else{sb.style.display='none';}}"
+"  if(j.busy||j.state==='erasing'||j.state==='writing'||j.state==='checking'){"
+"    otaSetUi(j.pct,j.msg,true);if(!otaPollT)otaStartPoll();"
+"  }"
+"})['catch'](function(){})}"
+"function otaSetUi(pct,txt,lock){if($('ota_bar'))$('ota_bar').style.width=Math.max(0,Math.min(100,pct))+'%';"
+"  if($('otamsg'))$('otamsg').innerText=txt||'';"
+"  if($('ota_btn'))$('ota_btn').disabled=!!lock;if($('ota_sd_btn'))$('ota_sd_btn').disabled=!!lock;}"
+"function otaPick(){var fi=$('ota_file');otaSha='';if(!fi||!fi.files||!fi.files[0])return;"
+"  var f=fi.files[0];$('ota_finfo').innerText='正在校验本地文件 '+f.name+' ('+(f.size/1048576).toFixed(2)+' MB)…';"
+"  var fr=new FileReader();fr.onload=function(e){var ab=e.target.result,u=new Uint8Array(ab,0,4);"
+"    var okm=(u[0]===0x68&&u[1]===0x73&&u[2]===0x71&&u[3]===0x73);"
+"    if(!okm){$('ota_finfo').innerText='❌ 不是有效的 SquashFS 固件包 (魔数错误)';otaSha='';return;}"
+"    if(f.size>22020096){$('ota_finfo').innerText='❌ 文件超过 mtd5 上限 (21.0 MB)';otaSha='';return;}"
+"    otaSha=sha256Hex(ab);$('ota_finfo').innerText='✅ '+f.name+' · '+(f.size/1048576).toFixed(2)+' MB · SHA-256 '+otaSha.slice(0,16)+'…';};"
+"  fr.readAsArrayBuffer(f);}"
+"function otaWaitBack(){var n=0,t=setInterval(function(){n++;fetch('/info').then(function(r){if(r.ok){clearInterval(t);otaSetUi(100,'✅ 相机已重启上线，正在刷新页面…',false);setTimeout(function(){location.reload()},1200)}})"
+"  ['catch'](function(){if(n>3)otaSetUi(100,'⏳ 等待相机重新上线 ('+n*2+'s)…',true);if(n>90){clearInterval(t);otaSetUi(100,'超时未自动连上，请手动刷新页面',false)}})},2000)}"
+"function otaStartPoll(){if(otaPollT)clearInterval(otaPollT);otaPollT=setInterval(function(){"
+"  fetch('/otastatus').then(function(r){return r.json()}).then(function(j){"
+"    otaSetUi(j.pct,j.msg,j.busy||j.state==='done');"
+"    if(j.state==='done'){clearInterval(otaPollT);otaPollT=null;setTimeout(otaWaitBack,2500);}"
+"    else if(j.state==='error'){clearInterval(otaPollT);otaPollT=null;otaSetUi(j.pct,'❌ '+j.msg,false);}"
+"  })['catch'](function(){})},600)}"
+"function otaStart(){var fi=$('ota_file');if(!fi||!fi.files||!fi.files[0]){otaSetUi(0,'请先选择 user.squashfs 固件文件',false);return;}"
+"  if(!otaSha){otaSetUi(0,'文件未通过本地 SquashFS / SHA-256 预检',false);return;}"
+"  var f=fi.files[0];if(!confirm('确认刷写固件 '+f.name+' ('+(f.size/1048576).toFixed(2)+' MB) 到 /dev/mtd5？\\n刷写约 100 秒并自动重启，期间请勿断电！'))return;"
+"  otaSetUi(1,'正在上传固件 (0%)…',true);"
+"  var xhr=new XMLHttpRequest();xhr.open('POST','/ota?sha256='+otaSha,true);"
+"  xhr.upload.onprogress=function(e){if(e.lengthComputable){var p=Math.round(e.loaded/e.total*100);otaSetUi(Math.round(p*0.15),'正在上传固件 '+p+'% ('+(e.loaded/1048576).toFixed(1)+'/'+(e.total/1048576).toFixed(1)+' MB)…',true)}};"
+"  xhr.onload=function(){try{var j=JSON.parse(xhr.responseText);if(j.ok){otaSetUi(2,j.msg||'开始刷写…',true);otaStartPoll();}else{otaSetUi(0,'❌ '+(j.err||'升级失败'),false);}}catch(ex){otaSetUi(0,'❌ 响应异常: '+xhr.responseText,false)}};"
+"  xhr.onerror=function(){otaSetUi(0,'❌ 上传失败，请检查网络连接',false);};"
+"  xhr.send(f);}"
+"function otaFromSd(){if(!otaSdFile)return;if(!confirm('确认从 SD 卡刷写 '+otaSdFile+' 到 /dev/mtd5？刷写期间请勿断电！'))return;"
+"  otaSetUi(1,'正在从 SD 卡读取并校验固件…',true);"
+"  fetch('/otasd?yes=1').then(function(r){return r.json()}).then(function(j){if(j.ok){otaSetUi(2,j.msg,true);otaStartPoll();}else{otaSetUi(0,'❌ '+(j.err||'失败'),false);}})['catch'](function(){otaSetUi(0,'❌ 请求失败',false)})}"
 "function stx(f,k){return (f!=null?f.toFixed(1):'0')+' fps · '+(k!=null?(k/1000).toFixed(1):'0')+' Mbps'}"
 "function fmtup(s){s=Math.floor(s);var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);"
 "  return(d?d+'d ':'')+pad(h)+':'+pad(m)}"
@@ -7333,19 +7419,29 @@ static void cam_http_setpeak(int fd, const char *req);
 static void cam_http_sd(int fd, const char *req);
 static void rec_push(int sid, const ot_venc_stream *st);
 static void cam_sd_start(void);
+#include "cam_ota.h"
 
 static void *web_client_thread(void *arg)
 {
     int fd = (int)(intptr_t)arg;
-    char req[1024];
+    char req[4096];
     struct timeval tv;
-    int rn;
+    int rn = 0;
+    char *hdr_end = NULL;
     tv.tv_sec = 5; tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    rn = read(fd, req, sizeof(req) - 1);
+    while (rn < (int)sizeof(req) - 1) {
+        int r = (int)read(fd, req + rn, sizeof(req) - 1 - (size_t)rn);
+        if (r <= 0) { break; }
+        rn += r;
+        req[rn] = '\0';
+        hdr_end = strstr(req, "\r\n\r\n");
+        if (hdr_end != NULL) { break; }
+    }
     if (rn > 0) {
         req[rn] = '\0';
+        int body_off = (hdr_end != NULL) ? (int)((hdr_end - req) + 4) : rn;
         int authed = cam_check_cookie(req);
         if (strstr(req, "GET /login") != TD_NULL) {
             cam_http_login(fd, req);
@@ -7372,9 +7468,19 @@ static void *web_client_thread(void *arg)
                    strstr(req, "GET /poweroff") != TD_NULL || strstr(req, "GET /setflip") != TD_NULL ||
                    strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL ||
                    strstr(req, "GET /downraw") != TD_NULL || strstr(req, "GET /tl") != TD_NULL ||
-                   strstr(req, "GET /menu") != TD_NULL || strstr(req, "GET /splash") != TD_NULL) {
+                   strstr(req, "GET /menu") != TD_NULL || strstr(req, "GET /splash") != TD_NULL ||
+                   strncmp(req, "POST /ota", 9) == 0 || strstr(req, "GET /otastatus") != TD_NULL ||
+                   strstr(req, "GET /otasd") != TD_NULL || strstr(req, "GET /reboot") != TD_NULL) {
             if (!authed) {
                 cam_http_401(fd);
+            } else if (strncmp(req, "POST /ota", 9) == 0) {
+                cam_http_ota_upload(fd, req, rn, body_off);
+            } else if (strstr(req, "GET /otastatus") != TD_NULL) {
+                cam_http_ota_status(fd);
+            } else if (strstr(req, "GET /otasd") != TD_NULL) {
+                cam_http_ota_sd(fd, req);
+            } else if (strstr(req, "GET /reboot") != TD_NULL) {
+                cam_http_reboot(fd, req);
             } else if (strstr(req, "GET /gpsfeed") != TD_NULL) {
                 cam_http_gpsfeed(fd, req);
             } else if (strstr(req, "GET /gps") != TD_NULL) {
