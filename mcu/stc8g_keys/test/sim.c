@@ -11,6 +11,7 @@ volatile unsigned char TR0, ET0, EA, PCON, WKTCL, WKTCH, ADC_CONTR, ADC_RES, ADC
 volatile unsigned char P3_6 = 1, P3_7 = 1;
 volatile unsigned char P1_0 = 1, P1_1 = 1, P1_6, P3_2, P3_3, P3_5, P5_4, P5_5;
 volatile unsigned char P_SW1, SCON, SBUF, RI, TI, ES, TR1, TL1, TH1;
+volatile unsigned char IAP_CONTR;
 volatile unsigned char I2CCFG, I2CMSCR, I2CMSST, I2CSLCR, I2CSLST, I2CSLADR, I2CTXD, I2CRXD;
 
 #define main fw_main
@@ -92,7 +93,7 @@ static void reset_all(void)
     memset((void *)reg, 0, sizeof(reg)); memset(key_cnt, 0, sizeof(key_cnt)); memset(led_pulse, 0, sizeof(led_pulse));
     key_stable = 0; ms = 0; state = 0; st_ms = 0; full_hold_ms = 0; vbat = 0; low_s = cut_s = 0; cam_seen = 0; tick = 0;
     bgv_save[0] = 1190 >> 8; bgv_save[1] = 1190 & 0xFF;
-    max_cnt04_at_power_on = 0;
+    max_cnt04_at_power_on = 0; IAP_CONTR = 0; isp_arm_ms = 0;
     fw_started = 0;                         /* 下一次 run() 从上电开始 */
 }
 
@@ -192,6 +193,13 @@ int main(void)
     run(60000); CHECK(state == ST_BOOT && P3_5 == 1, "60 秒还在开机状态, 12V 开着");
     CHECK(ledb_toggles >= 18 && ledb_toggles <= 22, "灯 B 1Hz 慢闪 (10 秒翻转 %d 次)", ledb_toggles);
     run(95000); CHECK(state == ST_ON && P3_5 == 1, "90 秒后算作 ON, 仍开着");
+
+    printf("S12 进 ISP: 只写 0x5A 不动; 0x15 后 3 秒再 0x5A 不动; 0x15 后马上 0x5A → IAP_CONTR=0x60\n");
+    reset_all(); press_full(1000, 2700);
+    run(5000); reg[0x1A] = 0x5A; run(5100); CHECK(IAP_CONTR == 0, "单写 0x5A 不进 ISP");
+    reg[0x1A] = 0x15; run(8200); reg[0x1A] = 0x5A; run(8300); CHECK(IAP_CONTR == 0, "预备超过 2 秒失效");
+    reg[0x1A] = 0x15; run(8400); reg[0x1A] = 0x5A; run(8500);
+    CHECK(IAP_CONTR == 0x60 && I2CCFG == 0, "预备后执行: IAP_CONTR=0x%02X, I2C 已关", IAP_CONTR);
 
     printf("\n%d 项检查, %d 项失败\n", checks, fails);
     return fails ? 1 : 0;

@@ -13,6 +13,11 @@ clean:
 # PC 上跑状态机逻辑测试 (gcc), 不需要板子
 test:
 	gcc -O0 -g -Wall -Wno-unused-function -DHOST_TEST -o test/sim test/sim.c && ./test/sim
-.PHONY: test gpstest
+# 台架版: 外部电源供相机时用, 不控 PWR_EN, I2C 常开. 烧录: make bench-flash PORT=/dev/ttyUSB1
+bench.hex: main.c stc8g.h
+	sdcc $(CFLAGS) -DBENCH -o bench.ihx main.c && packihx bench.ihx > bench.hex
+bench-flash: bench.hex
+	stcgal -P stc8g -p $(PORT) -t 24000 -o reset_pin_enabled=false bench.hex
+.PHONY: test gpstest bench-flash
 gpstest:
 	gcc -O0 -g -Wall -Wno-unused-function -DHOST_TEST -o test/gps_test test/gps_test.c && ./test/gps_test

@@ -8,6 +8,7 @@
 #include <8051.h>              /* SDCC 自带: P1 P3 TMOD TL0 TH0 TR0 ET0 EA PCON 等标准 8051 寄存器 */
 
 __sfr __at(0x8E) AUXR;
+__sfr __at(0xC7) IAP_CONTR;   /* b7 IAPEN b6 SWBS b5 SWRST: 写 0x60 = 软复位进 ISP (手册 6.3.2) */
 __sfr __at(0xBA) P_SW2;
 __sfr __at(0xA2) P_SW1;       /* b7..6 S1_S 串口 1 引脚: 00 P3.0/P3.1, 01 P3.6/P3.7, 10 P1.6/P1.7 (2026-11-30 加, GPS) */
 __sfr __at(0x91) P1M1;

@@ -3132,6 +3132,7 @@ static volatile int g_mcu_fw = 0;        /* 单片机固件版本; >=2 是电源
 static volatile int g_mcu_vbat = 0;      /* 电池电压 mV (单片机用内部基准测), 0 = 不知道 */
 static volatile int g_mcu_pwrst = 0;     /* 单片机 0x19: bit0 请求关机 bit1 电池低 bit2 因电池低关机 */
 static volatile int g_mcu_off_req = 0;   /* 网页要求关机, 由 mcu_thread 执行 */
+static volatile int g_mcu_isp_req = 0;   /* 网页要求单片机进 ISP 烧录模式, 由 mcu_thread 执行 */
 static volatile int g_mcu_off_stage = 0; /* 0 没在关 1 正在收尾 2 已告诉单片机可以断电 */
 static volatile unsigned int g_sd_act = 0;  /* 每写一次卡加一, 单片机线程据此闪 SD 灯 */
 /* 4K JPEG snapshot channel (chn3): continuous low-fps MJPEG, newest frame kept */
@@ -3602,7 +3603,7 @@ static const char g_web_html[] =
 "        <div class=\"stat\"><div class=\"k\">负载 1/5/15</div><div class=\"n\" id=\"s_load\" style=\"font-size:15px\">--</div></div>"
 "        <div class=\"stat\"><div class=\"k\">电池</div><div class=\"n\" id=\"s_bat\">--</div></div>"
 "      </div>"
-"      <div class=\"btnrow\" style=\"margin-top:10px\"><button class=\"btn gray\" onclick=\"rebootCam()\">🔄 重启相机</button><button class=\"btn gray\" style=\"background:#8e2b2b\" onclick=\"powerOff()\">关机</button></div>"
+"      <div class=\"btnrow\" style=\"margin-top:10px\"><button class=\"btn gray\" onclick=\"rebootCam()\">🔄 重启相机</button><button class=\"btn gray\" style=\"background:#8e2b2b\" onclick=\"powerOff()\">关机</button><button class=\"btn gray\" onclick=\"mcuIsp()\">单片机烧录模式</button></div>"
 "      <div class=\"msg\" id=\"pwrmsg\"></div>"
 "    </div>"
 "    <div class=\"card\"><h4>编码流</h4>"
@@ -3680,6 +3681,8 @@ static const char g_web_html[] =
 "        <select id=\"scr_type\"><option value=\"1\">2.4寸 ST7796S 320x480（1 lane）</option><option value=\"0\">微雪 4.3寸 800x480</option></select></div>"
 "      <div class=\"fld\"><label>旋转</label>"
 "        <select id=\"scr_rot\"><option value=\"0\">不转（横向画面上下留黑边）</option><option value=\"90\">转 90°</option><option value=\"270\">转 270°</option></select></div>"
+"      <div class=\"fld\"><label>画面</label>"
+"        <select id=\"scr_fill\"><option value=\"0\">完整画面（留黑边）</option><option value=\"1\">裁边占满屏（试验）</option></select></div>"
 "      <div class=\"regrow2\"><label style=\"flex:0 0 auto\">复位 GPIO</label><input type=\"text\" id=\"scr_rst\" placeholder=\"-1=不接\" style=\"flex:0 0 70px\">"
 "        <label style=\"flex:0 0 auto\">背光 GPIO</label><input type=\"text\" id=\"scr_bl\" placeholder=\"-1=常亮\" style=\"flex:0 0 70px\"></div>"
 "      <small style=\"color:var(--mut)\">GPIO 编号 = 组×8+脚（例如 GPIO2_3 填 19），-1 表示没接。只对 2.4 寸有效，2.4 寸背光只有开/关。</small>"
@@ -3885,6 +3888,8 @@ static const char g_web_html[] =
 "  return (j.pwr&2)?' · <b style=\"color:#ff5d5d\">'+t.slice(3)+' 电量低</b>':t}"
 "function powerOff(){if(!confirm('确定关机？会先停止录像、卸载存储卡，然后断电。'))return;"
 "  fetch('/poweroff?yes=1').then(function(r){return r.text()}).then(function(t){msg('pwrmsg',t)})['catch'](function(){msg('pwrmsg','请求失败')})}"
+"function mcuIsp(){if(!confirm('让按键单片机进入烧录模式？先在电脑上运行 make flash 等着。正常版会先停录像、卸卡，然后相机断电；台架版相机不断电。'))return;"
+"  fetch('/mcuisp?yes=1').then(function(r){return r.text()}).then(function(t){msg('pwrmsg',t)})['catch'](function(){msg('pwrmsg','请求失败')})}"
 "function rebootCam(){if(!confirm('确定重启相机？会先同步卸载 SD 卡，约 35 秒后恢复在线。'))return;"
 "  fetch('/reboot?yes=1').then(function(r){return r.text()}).then(function(t){msg('pwrmsg',t);otaWaitBack()})['catch'](function(){msg('pwrmsg','请求失败')})}"
 "/* pure-JS SHA-256 (works over plain HTTP without crypto.subtle) */"
@@ -3972,11 +3977,11 @@ static const char g_web_html[] =
 "function scrStat(r){$('scr_run').innerText=r?'已开启':'已关闭'}"
 "function loadScr(){fetch('/getscr').then(function(r){return r.json()}).then(function(j){"
 "  $('scr_en').checked=!!j.en;$('scr_bright').value=j.bright;$('scr_bv').innerText=j.bright;"
-"  $('scr_src').value=j.src;$('scr_lr').checked=!!j.lr;$('scr_type').value=j.type;$('scr_rot').value=j.rot;"
+"  $('scr_src').value=j.src;$('scr_lr').checked=!!j.lr;$('scr_type').value=j.type;$('scr_rot').value=j.rot;$('scr_fill').value=j.fill;"
 "  $('scr_rst').value=j.rst;$('scr_bl').value=j.bl;$('scr_init').value=j.init;scrStat(j.run)})['catch'](function(){})}"
 "$('scr_bright').oninput=function(){$('scr_bv').innerText=$('scr_bright').value};"
 "function saveScr(){var u='/setscr?en='+($('scr_en').checked?1:0)+'&bright='+$('scr_bright').value+'&src='+$('scr_src').value+'&lr='+($('scr_lr').checked?1:0)"
-"  +'&type='+$('scr_type').value+'&rot='+$('scr_rot').value+'&init='+$('scr_init').value"
+"  +'&type='+$('scr_type').value+'&rot='+$('scr_rot').value+'&fill='+$('scr_fill').value+'&init='+$('scr_init').value"
 "  +'&rst='+encodeURIComponent($('scr_rst').value||'-1')+'&bl='+encodeURIComponent($('scr_bl').value||'-1');"
 "  msg('scrmsg','正在应用…');fetch(u).then(function(r){return r.text()}).then(function(t){msg('scrmsg',t);loadScr()})['catch'](function(){msg('scrmsg','失败')})}"
 "/* focus assist */"
@@ -4167,6 +4172,7 @@ static int  g_img_flip = 3;        /* 传感器读出方向: bit0 水平镜像 b
 static char g_scr_id[16] = "";     /* 从屏回读的 ID (DCS 0x04, 3 字节 hex), 读不到为空 */
 static int  g_scr_pwr = -1;        /* 回读的电源模式 (DCS 0x0A), 0x9C = 睡眠退出+显示开, -1 = 没读到 */
 static int  g_scr_rot = 0;         /* 画面旋转 0/90/270 (竖屏可转 90 让画面占满) */
+static int  g_scr_fill = 0;        /* 1=裁边占满屏(网页/录像不受影响; 12-05 实测画面往左错位, 没调) 0=完整画面留黑边(默认) */
 static int  g_scr_init = 0;        /* ST7796 初始化序列: 0=商家原版  1=前后加 F0 C3/96 解锁(原版不亮时试) */
 static volatile int g_scr_running = 0;
 /* OSD 时间戳水印 (MPP region overlay, ARGB1555). 默认开 */
@@ -4266,7 +4272,7 @@ static void cam_cfg_save(void)
                "peak_en=%d\npeak_th=%d\npeak_color=%d\nzebra_en=%d\nzebra_th=%d\n"
                "wb_manual=%d\nwb_temp=%d\nwb_shift=%d\nwb_rgain=%d\nwb_bgain=%d\nevf_en=%d\n"
                "rec_sid=%d\nrec_seg=%d\nrec_loop=%d\nrec_auto=%d\n"
-               "scr_type=%d\nscr_rst=%d\nscr_bl=%d\nscr_rot=%d\nscr_init=%d\nimg_flip=%d\nvenc_rc=%d\nvenc_mbps=%d\n"
+               "scr_type=%d\nscr_rst=%d\nscr_bl=%d\nscr_rot=%d\nscr_fill=%d\nscr_init=%d\nimg_flip=%d\nvenc_rc=%d\nvenc_mbps=%d\n"
                "osd_gps=%d\ngps_time=%d\ntz=%s\nfcolor_en=%d\nguide_mode=%d\nphoto_fmt=%d\n",
         g_cam_user, g_cam_pass, g_rtsp_auth_en, g_net_ip, g_net_mask, g_net_gw,
         g_isp_luma, g_isp_contr, g_isp_satu, g_isp_hue,
@@ -4276,7 +4282,7 @@ static void cam_cfg_save(void)
         g_peak_en, g_peak_th, g_peak_color, g_zebra_en, g_zebra_th,
         g_wb_manual, g_wb_temp, g_wb_shift, g_wb_rgain, g_wb_bgain, g_evf_en,
         g_rec_sid, g_rec_seg, g_rec_loop, g_rec_auto,
-        g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_img_flip, g_venc_rc, g_venc_mbps,
+        g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_fill, g_scr_init, g_img_flip, g_venc_rc, g_venc_mbps,
         g_osd_gps_en, g_gps_time_en, g_cam_tz, g_fcolor_en, g_guide_mode, g_photo_fmt);
         /* 注意: g_zoom* 是**故意不存**的 —— 放大对焦是临时取景动作, 见其定义处的说明 */
     pthread_mutex_unlock(&g_cfg_lock);
@@ -4309,6 +4315,7 @@ static void cam_cfg_load(void)
         else if (!strncmp(line, "scr_rst=", 8)) { g_scr_rst = atoi(line + 8); }
         else if (!strncmp(line, "scr_bl=", 7)) { g_scr_bl = atoi(line + 7); }
         else if (!strncmp(line, "scr_rot=", 8)) { g_scr_rot = atoi(line + 8); }
+        else if (!strncmp(line, "scr_fill=", 9)) { g_scr_fill = atoi(line + 9) ? 1 : 0; }
         else if (!strncmp(line, "scr_init=", 9)) { g_scr_init = atoi(line + 9) ? 1 : 0; }
         else if (!strncmp(line, "osd_en=", 7)) { g_osd_en = atoi(line + 7) ? 1 : 0; }
         else if (!strncmp(line, "osd_focus=", 10)) { g_osd_focus_en = atoi(line + 10) ? 1 : 0; }
@@ -4705,12 +4712,30 @@ static void scr_fit_chn(int src)
     else { h = dh; w = (td_u32)((td_u64)dh * sw / sh); }
     w &= ~1u; h &= ~1u;
     if (ss_mpi_vo_get_chn_attr(layer, 0, &ca) != TD_SUCCESS) { return; }
-    ca.rect.x = (td_s32)(((dw - w) / 2) & ~1u);
-    ca.rect.y = (td_s32)(((dh - h) / 2) & ~1u);
-    ca.rect.width = w; ca.rect.height = h;
-    ret = ss_mpi_vo_set_chn_attr(layer, 0, &ca);
-    printf("[scr] chn rect %d,%d %ux%u (src %ux%u rot %d) ret %#x\n",
-           ca.rect.x, ca.rect.y, w, h, va.width, va.height, g_scr_rot, ret);
+    {
+        /* 裁边占满: 通道拉满整屏(这时画面在一个方向被拉伸 dw/w 或 dh/h 倍), 再用视频层裁剪在另一个方向取中间
+         * 同样比例的一段放大回整屏, 两个方向放大倍数相同, 不变形. 只影响屏, 网页/录像走 venc 不受影响. */
+        ot_crop_info ci;
+        (td_void)memset_s(&ci, sizeof(ci), 0, sizeof(ci));
+        if (g_scr_fill && (w < dw || h < dh)) {
+            ci.enable = TD_TRUE;
+            if (w < dw) { ci.rect.width = dw; ci.rect.height = (td_u32)((td_u64)dh * w / dw) & ~3u; }
+            else        { ci.rect.height = dh; ci.rect.width = (td_u32)((td_u64)dw * h / dh) & ~3u; }
+            ci.rect.x = (td_s32)(((dw - ci.rect.width) / 2) & ~1u);
+            ci.rect.y = (td_s32)(((dh - ci.rect.height) / 2) & ~1u);
+            w = dw; h = dh;
+        }
+        ca.rect.x = (td_s32)(((dw - w) / 2) & ~1u);
+        ca.rect.y = (td_s32)(((dh - h) / 2) & ~1u);
+        ca.rect.width = w; ca.rect.height = h;
+        ret = ss_mpi_vo_set_chn_attr(layer, 0, &ca);
+        printf("[scr] chn rect %d,%d %ux%u (src %ux%u rot %d) ret %#x\n",
+               ca.rect.x, ca.rect.y, w, h, va.width, va.height, g_scr_rot, ret);
+        if (!ci.enable) { ci.rect.width = dw; ci.rect.height = dh; }   /* 关裁剪也要给合法尺寸, 否则 0xa00f8007 */
+        ret = ss_mpi_vo_set_video_layer_crop(layer, &ci);
+        printf("[scr] layer crop %s %d,%d %ux%u ret %#x\n", ci.enable ? "on" : "off",
+               ci.rect.x, ci.rect.y, ci.rect.width, ci.rect.height, ret);
+    }
 }
 
 /* 开屏: 上电/复位 -> 起 VO -> 起 mipi_tx(发初始化命令) -> 开背光 -> 把一个正在产帧的 VPSS 通道镜像到 VO.
@@ -4752,12 +4777,31 @@ static void scr_probe_id(void)
 
 static pthread_mutex_t g_scr_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* DSI 引脚复用: 开机脚本调 load3519dv500 时没带 -vo_intf mipitx, sys_config 按默认 bt1120 把 J5 的 DSI 脚设成
+ * 0x1202(BT1120 数字口), MIPI 根本出不去 (2026-12-05 上板实测: 改 0x1200 后屏立刻能回读). 值取自 SDK
+ * interdrv/sysconfig/pin_mux.c vo_mipi_tx_pin_mux(): iocfg 0x10260078..0x1026009C 共 10 个脚 = 0x1200. */
+static void dsi_pinmux(void)
+{
+    int mfd = open("/dev/mem", O_RDWR | O_SYNC), i;
+    void *m;
+    if (mfd < 0) { printf("[scr] DSI 引脚复用: 打不开 /dev/mem\n"); return; }
+    m = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0x10260000u);
+    if (m != MAP_FAILED) {
+        volatile unsigned int *r = (volatile unsigned int *)((char *)m + 0x78);
+        printf("[scr] DSI 引脚复用 %#x -> 0x1200\n", r[0]);
+        for (i = 0; i < 10; i++) { r[i] = 0x1200; }   /* D3N D3P D1N D1P CKN CKP D0N D0P D2N D2P */
+        munmap(m, 0x1000);
+    }
+    close(mfd);
+}
+
 static void cam_splash_start(void);
 static int cam_scr_start_locked(void)
 {
     int ret, src;
     const sample_vo_mipi_tx_cfg *c;
     if (g_scr_running) { return TD_SUCCESS; }
+    dsi_pinmux();
     if (g_scr_type) {
         g_scr_cfg_st.tx_config.cmd_info  = g_scr_init ? g_st_cmds_unlock : g_st_cmds_vendor;
         g_scr_cfg_st.tx_config.cmd_count = g_scr_init ? ST_CMDS_UNLOCK_N : ST_CMDS_VENDOR_N;
@@ -5774,6 +5818,19 @@ static void cam_http_poweroff(int fd, const char *req)
     cam_http_text(fd, "正在关机: 停止录像、卸载存储卡, 然后断电");
 }
 
+/* 网页让单片机进 ISP: /mcuisp?yes=1. 单片机固件 4 起支持 (0x1A 写 0x15 再写 0x5A), 实际写在 mcu_thread 里.
+ * 正常版单片机复位时 PWR_EN 变高阻 → 相机断电, 所以先收尾; 台架版 (版本最高位 1) 不断电. */
+static void cam_http_mcuisp(int fd, const char *req)
+{
+    char v[8] = "";
+    cam_qparam(req, "yes", v, sizeof(v));
+    if (atoi(v) != 1) { cam_http_text(fd, "需要 yes=1 确认"); return; }
+    if (!g_mcu_ok || (g_mcu_fw & 0x7F) < 4) { cam_http_text(fd, "单片机不在线或固件太旧(要 4 以上), 只能用串口小板+拔电池烧"); return; }
+    g_mcu_isp_req = 1;
+    cam_http_text(fd, (g_mcu_fw & 0x80) ? "已发命令: 台架版单片机进入烧录模式, 电脑上的 stcgal 应该马上接上"
+                                       : "已发命令: 先停录像卸卡, 然后单片机进入烧录模式, 相机会断电");
+}
+
 static void cam_http_info(int fd)
 {
     char body[1536], load[64] = "0.00 0.00 0.00", ip[32] = "", kern[96] = "", temps[16] = "null";
@@ -6009,9 +6066,9 @@ static void cam_http_getscr(int fd)
     char j[320]; int n;
     pthread_mutex_lock(&g_cfg_lock);
     n = snprintf(j, sizeof(j), "{\"en\":%d,\"bright\":%d,\"src\":%d,\"lr\":%d,\"run\":%d,"
-                 "\"type\":%d,\"rst\":%d,\"bl\":%d,\"rot\":%d,\"init\":%d,\"id\":\"%s\",\"pwr\":%d}",
+                 "\"type\":%d,\"rst\":%d,\"bl\":%d,\"rot\":%d,\"fill\":%d,\"init\":%d,\"id\":\"%s\",\"pwr\":%d}",
                  g_scr_en, g_scr_bright, g_scr_src, g_scr_lr, g_scr_running,
-                 g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_init, g_scr_id, g_scr_pwr);
+                 g_scr_type, g_scr_rst, g_scr_bl, g_scr_rot, g_scr_fill, g_scr_init, g_scr_id, g_scr_pwr);
     pthread_mutex_unlock(&g_cfg_lock);
     cam_http_body(fd, "application/json", j, n);
 }
@@ -6020,25 +6077,26 @@ static void cam_http_setscr(int fd, const char *req)
 {
     char v[16];
     int en = g_scr_en, bright = g_scr_bright, src = g_scr_src, lr = g_scr_lr;
-    int type = g_scr_type, rst = g_scr_rst, bl = g_scr_bl, rot = g_scr_rot, init = g_scr_init, hw;
+    int type = g_scr_type, rst = g_scr_rst, bl = g_scr_bl, rot = g_scr_rot, fill = g_scr_fill, init = g_scr_init, hw;
     if (cam_qparam(req, "en", v, sizeof(v)))     { en = atoi(v) ? 1 : 0; }
     if (cam_qparam(req, "type", v, sizeof(v)))   { type = atoi(v) ? 1 : 0; }
     if (cam_qparam(req, "rst", v, sizeof(v)))    { rst = atoi(v); if (rst < -1 || rst > 255) { rst = -1; } }
     if (cam_qparam(req, "bl", v, sizeof(v)))     { bl = atoi(v); if (bl < -1 || bl > 255) { bl = -1; } }
     if (cam_qparam(req, "rot", v, sizeof(v)))    { rot = atoi(v); if (rot != 90 && rot != 270) { rot = 0; } }
+    if (cam_qparam(req, "fill", v, sizeof(v)))   { fill = atoi(v) ? 1 : 0; }
     if (cam_qparam(req, "init", v, sizeof(v)))   { init = atoi(v) ? 1 : 0; }
     if (cam_qparam(req, "bright", v, sizeof(v))) { bright = atoi(v); if (bright < 0) { bright = 0; } if (bright > 255) { bright = 255; } }
     if (cam_qparam(req, "src", v, sizeof(v)))    { src = atoi(v); if (src < 0 || src >= OT_VPSS_MAX_PHYS_CHN_NUM) { src = 2; } }
     if (cam_qparam(req, "lr", v, sizeof(v)))     { lr = atoi(v) ? 1 : 0; }
     pthread_mutex_lock(&g_cfg_lock);
     /* 屏型/引脚/初始化/来源/旋转变了, 要整个重开屏才生效 */
-    hw = (type != g_scr_type || rst != g_scr_rst || bl != g_scr_bl || rot != g_scr_rot ||
+    hw = (type != g_scr_type || rst != g_scr_rst || bl != g_scr_bl || rot != g_scr_rot || fill != g_scr_fill ||
           init != g_scr_init || src != g_scr_src || lr != g_scr_lr);
     pthread_mutex_unlock(&g_cfg_lock);
     if (hw && g_scr_running) { cam_scr_stop(); }     /* 用旧的屏型参数关 */
     pthread_mutex_lock(&g_cfg_lock);
     g_scr_en = en; g_scr_bright = bright; g_scr_src = src; g_scr_lr = lr;
-    g_scr_type = type; g_scr_rst = rst; g_scr_bl = bl; g_scr_rot = rot; g_scr_init = init;
+    g_scr_type = type; g_scr_rst = rst; g_scr_bl = bl; g_scr_rot = rot; g_scr_fill = fill; g_scr_init = init;
     pthread_mutex_unlock(&g_cfg_lock);
     cam_cfg_save();
     /* 立即生效: 开->关 / 关->开 / 已开则更新背光 */
@@ -7466,6 +7524,7 @@ static void *web_client_thread(void *arg)
                    strstr(req, "GET /zoom") != TD_NULL || strstr(req, "GET /setzoom") != TD_NULL ||
                    strstr(req, "GET /exec") != TD_NULL || strstr(req, "GET /sd") != TD_NULL ||
                    strstr(req, "GET /poweroff") != TD_NULL || strstr(req, "GET /setflip") != TD_NULL ||
+                   strstr(req, "GET /mcuisp") != TD_NULL ||
                    strstr(req, "GET /setvenc") != TD_NULL || strstr(req, "GET /gps") != TD_NULL ||
                    strstr(req, "GET /downraw") != TD_NULL || strstr(req, "GET /tl") != TD_NULL ||
                    strstr(req, "GET /menu") != TD_NULL || strstr(req, "GET /splash") != TD_NULL ||
@@ -7522,6 +7581,8 @@ static void *web_client_thread(void *arg)
                 web_http_snap(fd);
             } else if (strstr(req, "GET /info") != TD_NULL) {
                 cam_http_info(fd);
+            } else if (strstr(req, "GET /mcuisp") != TD_NULL) {
+                cam_http_mcuisp(fd, req);
             } else if (strstr(req, "GET /poweroff") != TD_NULL) {
                 cam_http_poweroff(fd, req);
             } else if (strstr(req, "GET /setflip") != TD_NULL) {
@@ -9535,6 +9596,25 @@ static void cam_poweroff_prepare(void)
     printf("[pwr] 收尾完成\n");
 }
 
+/* I2C2 (J5.23 SDA / J5.24 SCL) 的引脚复用: SDK 的 pin_mux 只开了 I2C3-7, I2C2 开机后是 GPIO2_2/2_3 (0x1200),
+ * 不切过来 i2c-2 上什么都扫不到 (2026-12-04 上板实测). 值取自 SDK interdrv/sysconfig/pin_mux.c i2c2_pin_mux(). */
+#define IOCFG_BASE_PHYS   0x10260000u
+static void i2c2_pinmux(void)
+{
+    int mfd = open("/dev/mem", O_RDWR | O_SYNC);
+    void *m;
+    if (mfd < 0) { printf("[mcu] I2C2 引脚复用: 打不开 /dev/mem\n"); return; }
+    m = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, IOCFG_BASE_PHYS);
+    if (m != MAP_FAILED) {
+        volatile unsigned int *sda = (volatile unsigned int *)((char *)m + 0x08);
+        volatile unsigned int *scl = (volatile unsigned int *)((char *)m + 0x0C);
+        printf("[mcu] I2C2 引脚复用 %#x/%#x -> 0x1105\n", *sda, *scl);
+        *sda = 0x1105; *scl = 0x1105;
+        munmap(m, 0x1000);
+    }
+    close(mfd);
+}
+
 static void *mcu_thread(void *arg)
 {
     int fd = -1, i, fails = 0, shot_held = 0, lowbat_logged = 0;
@@ -9543,6 +9623,7 @@ static void *mcu_thread(void *arg)
     unsigned int last_act = 0;
     (void)arg;
     prctl(PR_SET_NAME, "cam_mcu");
+    i2c2_pinmux();
     while (g_sample_venc_exit == TD_FALSE) {
         if (fd < 0) {
             fd = open(MCU_I2C_BUS, O_RDWR | O_CLOEXEC);
@@ -9615,6 +9696,20 @@ static void *mcu_thread(void *arg)
                 int k = c[0] > (int)sizeof(d) ? (int)sizeof(d) : c[0];
                 g_gps_ovf = c[1];
                 if (k > 0 && mcu_read(fd, 0x22, d, k) == 0) { gps_feed(d, k); }
+            }
+        }
+
+        /* 进 ISP 烧录 (单片机固件 >= 4) */
+        if (g_mcu_isp_req) {
+            g_mcu_isp_req = 0;
+            if ((r[1] & 0x7F) >= 4) {
+                if (!(r[1] & 0x80)) { printf("[mcu] 进烧录模式前先收尾 (相机会断电)\n"); cam_poweroff_prepare(); }
+                if (mcu_write(fd, 0x1A, 0x15) == 0 && mcu_write(fd, 0x1A, 0x5A) == 0) {
+                    printf("[mcu] 已让单片机进入 ISP 烧录模式\n");
+                    g_mcu_ok = 0;                      /* 它要复位了, 烧完重新识别 */
+                    continue;
+                }
+                printf("[mcu] 进 ISP 命令写失败\n");
             }
         }
 

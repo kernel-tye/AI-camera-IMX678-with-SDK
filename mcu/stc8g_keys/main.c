@@ -38,6 +38,8 @@
  *   0x18 心跳计数 (每 100ms 加一)
  *   0x19 状态: bit0 请求关机  bit1 电池低  bit2 是因为电池低才请求关机
  *   0x1A 电源命令 (可写): 写 0xA5 = 相机已准备好, 可以断电
+ *        (固件 4 起) 先写 0x15 (预备), 2 秒内再写 0x5A → 软复位进 STC 自带 ISP, 等 stcgal 在 CN2 上接手.
+ *        复位后 PWR_EN 变高阻 → 相机断电 (台架版不受影响), 所以相机要先收尾. 没人接手 ISP 就回到本程序.
  *   0x1B/0x1C 电池电压 mV (高字节在前)       0x1D/0x1E 内部基准电压 mV (出厂值, 读不到用 1190)
  *   0x1F 0x1D 的来源: 1 = 出厂校准值, 0 = 默认 1190
  *   (固件 3 起) GPS 串口转发. 收到的字节进 256 字节环形缓冲, 满了丢最旧的:
@@ -57,7 +59,7 @@
 
 #define I2C_ADDR   0x3A
 #define FW_ID      0xC8
-#define FW_VER     0x03
+#define FW_VER     0x04
 #define NREG       0x20          /* 普通寄存器 0x00..0x1F; 0x20..0x3F 见上 */
 #define AMASK      0x3F
 #define NKEY       4             /* 0=半按(P1.1) 1=全按(P1.0) 2=键A(P3.6,录像/下移) 3=键B(P3.7,菜单) */
@@ -118,6 +120,7 @@ static unsigned int  full_hold_ms;         /* 全按已按住多久 */
 static unsigned int  bgv;
 static unsigned int  vbat;
 static unsigned char low_s, cut_s;         /* 电池低 连续秒数 */
+static unsigned int isp_arm_ms;            /* 0x1A 写了 0x15 后的剩余有效时间 */
 
 /* 出厂基准值: 手册 "idata 0EFH~0F0H, mV, 高字节在前" (ISP 引导程序写进 RAM).
  * SDCC 启动代码会清零整个内部 RAM, 所以在清零之前把它抄到 xdata 的最后两个字节. */
@@ -317,7 +320,9 @@ static void power_on(void)
     reg[0x1A] = 0;
     cam_seen = 0;
     low_s = 0; cut_s = 0;
+#ifndef BENCH
     PWR_EN = 1;
+#endif
     gps_on();                              /* GPS 跟 3V3 一起上电, 冷启动输出前的乱码会被相机的校验和挡掉 */
     adc_on();                              /* 开机期间 ADC 一直开着, 每秒测一次 */
     state = ST_BOOT;
@@ -398,7 +403,11 @@ void main(void)
     if (bgv >= 1100 && bgv <= 1300) { reg[0x1F] = 1; }
     else { bgv = BGV_DEFAULT; reg[0x1F] = 0; }
     reg[0x00] = FW_ID;
+#ifdef BENCH
+    reg[0x01] = FW_VER | 0x80;             /* 台架版: 版本号最高位置 1 */
+#else
     reg[0x01] = FW_VER;
+#endif
     reg[0x1D] = bgv >> 8;
     reg[0x1E] = bgv & 0xFF;
 
@@ -414,6 +423,11 @@ void main(void)
 
     for (;;) {
         /* ---------- 关机: 掉电睡觉, 醒来看快门 ---------- */
+#ifdef BENCH
+        /* 台架模式(make bench): 相机由外部电源供电, 升压不用. 不动 PWR_EN, 一直当"开着", I2C 常开.
+         * 长按/低电/相机写 0xA5 导致的 power_off 也立刻回到开着. */
+        if (state == ST_OFF) { power_on(); continue; }
+#endif
         if (state == ST_OFF) {
             if (!KEY_FULL) {
                 need_release = 0;
@@ -481,6 +495,20 @@ void main(void)
         }
 
         /* 相机说可以断电 (可能是回应我们的关机请求, 也可能是它自己要关) */
+        /* 相机要求进 ISP 烧录: 先 0x15 预备, 2 秒内 0x5A 执行. 软复位后 STC 引导程序在 P3.0/P3.1 等 stcgal 的 0x7F,
+         * 等不到就回到本程序 (手册 6.3.2: IAP_CONTR 的 SWBS=1 + SWRST=1 → 从 ISP 区启动). */
+        if (reg[0x1A] == 0x15) { reg[0x1A] = 0; isp_arm_ms = 2000; }
+        else if (reg[0x1A] == 0x5A) {
+            reg[0x1A] = 0;
+            if (isp_arm_ms) {
+                i2c_off();
+                LED_A = 1; LED_B = 1;
+                IAP_CONTR = 0x60;
+                for (;;) { wait_tick(); }          /* 真机走不到这里; PC 测试里停在这 */
+            }
+        }
+        if (isp_arm_ms) { isp_arm_ms--; }
+
         if (reg[0x1A] == 0xA5 && state != ST_CUT) {
             state = ST_CUT;
             st_ms = 0;
